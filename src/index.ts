@@ -947,7 +947,7 @@ async function handle_delete(request: Request, bucket: R2Bucket): Promise<Respon
 	await bucket.delete(resource_path + '/');
 	// Clean up legacy non-slash marker if it exists
 	const legacyMarker = await bucket.head(resource_path);
-	if (legacyMarker && legacyMarker.customMetadata?.resourcetype === '<collection />') {
+	if (isCollectionObject(legacyMarker)) {
 		await bucket.delete(resource_path);
 	}
 	return new Response(null, { status: 204 });
@@ -1398,7 +1398,7 @@ async function handle_move(request: Request, bucket: R2Bucket): Promise<Response
 				await Promise.all(promise_array);
 				// Clean up legacy source marker if present
 				let legacySource = await bucket.head(resource_path);
-				if (legacySource && legacySource.customMetadata?.resourcetype === '<collection />') {
+				if (isCollectionObject(legacySource)) {
 					await bucket.delete(resource_path);
 				}
 				if (destination_exists) {
