@@ -332,6 +332,66 @@ describe('r2-webdav characterization tests', () => {
 			expect(xml).toContain('child2.txt');
 		});
 
+		it('depth-1 PROPFIND on trailing-slash folder excludes folder marker from children', async () => {
+			await env.bucket.put('docs/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+			await env.bucket.put('docs/file.txt', 'content');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/docs/', {
+					method: 'PROPFIND',
+					body: PROPFIND_ALLPROP_BODY,
+					headers: { Depth: '1' },
+				}),
+			);
+			expect(response.status).toBe(207);
+
+			const xml = await response.text();
+			// The collection href should appear exactly once (the parent), not twice
+			const hrefMatches = xml.match(/<href>\/docs\/<\/href>/g);
+			expect(hrefMatches).toHaveLength(1);
+			expect(xml).toContain('file.txt');
+		});
+
+		it('PROPFIND href for trailing-slash folder is /docs/ not /docs//', async () => {
+			await env.bucket.put('docs/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/docs/', {
+					method: 'PROPFIND',
+					body: PROPFIND_ALLPROP_BODY,
+					headers: { Depth: '0' },
+				}),
+			);
+			expect(response.status).toBe(207);
+
+			const xml = await response.text();
+			expect(xml).toContain('<href>/docs/</href>');
+			expect(xml).not.toContain('<href>/docs//</href>');
+		});
+
+		it('PROPFIND finds folder when only trailing-slash key exists (no URL slash)', async () => {
+			// Folder stored as 'projects/' but accessed without trailing slash
+			await env.bucket.put('projects/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/projects', {
+					method: 'PROPFIND',
+					body: PROPFIND_ALLPROP_BODY,
+					headers: { Depth: '0' },
+				}),
+			);
+			// make_resource_path strips trailing slash -> resolveResource tries 'projects' then 'projects/'
+			expect(response.status).toBe(207);
+			const xml = await response.text();
+			expect(xml).toContain('<collection />');
+		});
+
 		it('PROPFIND on collection shows collection resourcetype', async () => {
 			await env.bucket.put('mydir/', new Uint8Array(), {
 				customMetadata: { resourcetype: '<collection />' },
