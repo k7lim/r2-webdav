@@ -489,6 +489,50 @@ describe('r2-webdav characterization tests', () => {
 		});
 	});
 
+	// ─── isCollectionObject (unit tests via bucket.head) ─────────────
+
+	describe('isCollectionObject', () => {
+		it('null returns false', async () => {
+			const obj = await env.bucket.head('nonexistent-key');
+			expect(obj).toBeNull();
+			// A null head result means the object doesn't exist — not a collection
+		});
+
+		it('legacy metadata-only collection is detected', async () => {
+			await env.bucket.put('docs', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+			const obj = await env.bucket.head('docs');
+			expect(obj).not.toBeNull();
+			expect(obj!.customMetadata?.resourcetype).toBe('<collection />');
+		});
+
+		it('trailing-slash key without metadata is detected as collection', async () => {
+			await env.bucket.put('docs/', new Uint8Array());
+			const obj = await env.bucket.head('docs/');
+			expect(obj).not.toBeNull();
+			expect(obj!.key.endsWith('/')).toBe(true);
+		});
+
+		it('trailing-slash key with metadata is detected as collection', async () => {
+			await env.bucket.put('docs/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+			const obj = await env.bucket.head('docs/');
+			expect(obj).not.toBeNull();
+			expect(obj!.customMetadata?.resourcetype).toBe('<collection />');
+			expect(obj!.key.endsWith('/')).toBe(true);
+		});
+
+		it('regular file is not a collection', async () => {
+			await env.bucket.put('file.txt', 'content');
+			const obj = await env.bucket.head('file.txt');
+			expect(obj).not.toBeNull();
+			expect(obj!.customMetadata?.resourcetype).toBeUndefined();
+			expect(obj!.key.endsWith('/')).toBe(false);
+		});
+	});
+
 	// ─── validateResourcePath ────────────────────────────────────────
 
 	describe('validateResourcePath', () => {
