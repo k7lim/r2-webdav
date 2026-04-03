@@ -129,7 +129,8 @@ function getResourceHref(key: string, isCollection: boolean): string {
 	if (key === '') {
 		return '/';
 	}
-	return encodeHrefPath(`/${key + (isCollection ? '/' : '')}`);
+	let suffix = isCollection && !key.endsWith('/') ? '/' : '';
+	return encodeHrefPath(`/${key}${suffix}`);
 }
 
 function decodeResourcePath(pathname: string): string {
@@ -155,11 +156,41 @@ function getParentPath(resourcePath: string): string {
 	return normalizedPath.split('/').slice(0, -1).join('/');
 }
 
+function validateResourcePath(path: string): string {
+	// Reject control characters
+	if (/[\x00-\x1f]/.test(path)) {
+		throw new Error('Resource path contains control characters');
+	}
+	// Reject path traversal
+	const segments = path.split('/');
+	if (segments.some(s => s === '..' || s === '.')) {
+		throw new Error('Resource path contains traversal sequences');
+	}
+	// Reject pre-encoded sequences (encoding happens at HTTP layer)
+	if (/%[0-9a-fA-F]{2}/.test(path)) {
+		throw new Error('Resource path contains percent-encoded characters');
+	}
+	// Reject query/fragment injection in path
+	if (/[?#]/.test(path)) {
+		throw new Error('Resource path contains query or fragment characters');
+	}
+	return path;
+}
+
+function isCollectionObject(object: R2Object | null): boolean {
+	if (object === null) return false;
+	return object.customMetadata?.resourcetype === '<collection />'
+		|| object.key.endsWith('/');
+}
+
 async function hasCollectionResource(bucket: R2Bucket, resourcePath: string): Promise<boolean> {
 	if (resourcePath === '') {
 		return true;
 	}
-
+	// Check trailing-slash key (R2-Explorer convention)
+	let slashResource = await bucket.head(resourcePath + '/');
+	if (slashResource) return true;
+	// Check non-slash key with metadata (original r2-webdav convention)
 	let resource = await bucket.head(resourcePath);
 	return resource?.customMetadata?.resourcetype === '<collection />';
 }
@@ -575,7 +606,7 @@ function fromR2Object(object: R2Object | null | undefined): DavProperties {
 		};
 	}
 
-	let isCollection = object.customMetadata?.resourcetype === '<collection />';
+	let isCollection = isCollectionObject(object);
 	let lockDetails = getLockDetails(object.customMetadata);
 	return {
 		creationdate: object.uploaded.toUTCString(),
@@ -585,7 +616,7 @@ function fromR2Object(object: R2Object | null | undefined): DavProperties {
 		getcontenttype: object.httpMetadata?.contentType,
 		getetag: object.etag,
 		getlastmodified: object.uploaded.toUTCString(),
-		resourcetype: object.customMetadata?.resourcetype ?? '',
+		resourcetype: (object.customMetadata?.resourcetype ?? (object.key.endsWith('/') ? '<collection />' : '')),
 		supportedlock: getSupportedLock(),
 		lockdiscovery:
 			lockDetails.length === 0
@@ -620,7 +651,8 @@ function renderPropstat(status: string, properties: string[]): string {
 }
 
 function make_resource_path(request: Request): string {
-	return decodeResourcePath(new URL(request.url).pathname);
+	let path = decodeResourcePath(new URL(request.url).pathname);
+	return path === '' ? path : validateResourcePath(path);
 }
 
 async function assertLockPermission(
@@ -717,7 +749,10 @@ async function handle_get(request: Request, bucket: R2Bucket): Promise<Response>
 	if (request.url.endsWith('/')) {
 		if (resource_path !== '') {
 			let resource = await bucket.head(resource_path);
-			if (resource === null || resource.customMetadata?.resourcetype !== '<collection />') {
+			if (resource === null) {
+				resource = await bucket.head(resource_path + '/');
+			}
+			if (resource === null || !isCollectionObject(resource)) {
 				return new Response('Not Found', { status: 404 });
 			}
 		}
@@ -730,10 +765,10 @@ async function handle_get(request: Request, bucket: R2Bucket): Promise<Response>
 		}
 
 		for await (const object of listAll(bucket, prefix)) {
-			if (object.key === resource_path) {
+			if (object.key === resource_path || object.key === resource_path + '/') {
 				continue;
 			}
-			let href = getResourceHref(object.key, object.customMetadata?.resourcetype === '<collection />');
+			let href = getResourceHref(object.key, isCollectionObject(object));
 			page += `<a href="${escapeXml(href)}">${escapeXml(
 				object.httpMetadata?.contentDisposition ?? object.key.slice(prefix.length),
 			)}</a><br>`;
@@ -834,8 +869,7 @@ async function handle_put(request: Request, bucket: R2Bucket): Promise<Response>
 	// Check if the parent directory exists
 	let dirpath = getParentPath(resource_path);
 	if (dirpath !== '') {
-		let dir = await bucket.head(dirpath);
-		if (!(dir && dir.customMetadata?.resourcetype === '<collection />')) {
+		if (!(await hasCollectionResource(bucket, dirpath))) {
 			return new Response('Conflict', { status: 409 });
 		}
 	}
@@ -876,13 +910,18 @@ async function handle_delete(request: Request, bucket: R2Bucket): Promise<Respon
 
 	let resource = await bucket.head(resource_path);
 	if (resource === null) {
+		// Try trailing-slash key (might be a folder)
+		resource = await bucket.head(resource_path + '/');
+	}
+	if (resource === null) {
 		return new Response('Not Found', { status: 404 });
 	}
-	if (resource.customMetadata?.resourcetype !== '<collection />') {
+	if (!isCollectionObject(resource)) {
 		await bucket.delete(resource_path);
 		return new Response(null, { status: 204 });
 	}
 
+	// Delete all child objects
 	let r2_objects,
 		cursor: string | undefined = undefined;
 	do {
@@ -900,7 +939,13 @@ async function handle_delete(request: Request, bucket: R2Bucket): Promise<Respon
 		}
 	} while (r2_objects.truncated);
 
-	await bucket.delete(resource_path);
+	// Delete the canonical trailing-slash marker
+	await bucket.delete(resource_path + '/');
+	// Clean up legacy non-slash marker if it exists
+	const legacyMarker = await bucket.head(resource_path);
+	if (legacyMarker && legacyMarker.customMetadata?.resourcetype === '<collection />') {
+		await bucket.delete(resource_path);
+	}
 	return new Response(null, { status: 204 });
 }
 
@@ -915,8 +960,11 @@ async function handle_mkcol(request: Request, bucket: R2Bucket): Promise<Respons
 		return lockResponse;
 	}
 
-	// Check if the resource already exists
+	// Check if the resource already exists (both key formats)
 	let resource = await bucket.head(resource_path);
+	if (resource === null) {
+		resource = await bucket.head(resource_path + '/');
+	}
 	if (resource !== null) {
 		return new Response('Method Not Allowed', { status: 405 });
 	}
@@ -927,7 +975,7 @@ async function handle_mkcol(request: Request, bucket: R2Bucket): Promise<Respons
 		return new Response('Conflict', { status: 409 });
 	}
 
-	await bucket.put(resource_path, new Uint8Array(), {
+	await bucket.put(resource_path + '/', new Uint8Array(), {
 		httpMetadata: request.headers,
 		customMetadata: { resourcetype: '<collection />' },
 	});
@@ -936,7 +984,7 @@ async function handle_mkcol(request: Request, bucket: R2Bucket): Promise<Respons
 
 function generate_propfind_response(object: R2Object | null, propfindRequest: PropfindRequest): string {
 	let href =
-		object === null ? '/' : getResourceHref(object.key, object.customMetadata?.resourcetype === '<collection />');
+		object === null ? '/' : getResourceHref(object.key, isCollectionObject(object));
 	let deadProperties = getDeadProperties(object?.customMetadata);
 	let liveProperties = Object.entries(fromR2Object(object)).flatMap(([key, value]) =>
 		value === undefined ? [] : [renderDavProperty(key, value)],
@@ -1000,9 +1048,12 @@ async function handle_propfind(request: Request, bucket: R2Bucket): Promise<Resp
 	} else {
 		let object = await bucket.head(resource_path);
 		if (object === null) {
+			object = await bucket.head(resource_path + '/');
+		}
+		if (object === null) {
 			return new Response('Not Found', { status: 404 });
 		}
-		is_collection = object.customMetadata?.resourcetype === '<collection />';
+		is_collection = isCollectionObject(object);
 		page += generate_propfind_response(object, propfindRequest);
 	}
 
@@ -1015,6 +1066,7 @@ async function handle_propfind(request: Request, bucket: R2Bucket): Promise<Resp
 				{
 					let prefix = resource_path === '' ? resource_path : resource_path + '/';
 					for await (let object of listAll(bucket, prefix)) {
+						if (object.key === resource_path || object.key === resource_path + '/') continue;
 						page += generate_propfind_response(object, propfindRequest);
 					}
 				}
@@ -1023,6 +1075,7 @@ async function handle_propfind(request: Request, bucket: R2Bucket): Promise<Resp
 				{
 					let prefix = resource_path === '' ? resource_path : resource_path + '/';
 					for await (let object of listAll(bucket, prefix, true)) {
+						if (object.key === resource_path || object.key === resource_path + '/') continue;
 						page += generate_propfind_response(object, propfindRequest);
 					}
 				}
@@ -1128,7 +1181,7 @@ async function handle_proppatch(request: Request, bucket: R2Bucket): Promise<Res
 		appendPropstat(property, 'HTTP/1.1 403 Forbidden');
 	}
 
-	let responseXML = `<?xml version="1.0" encoding="utf-8"?>\n<multistatus xmlns="DAV:">\n\t<response>\n\t\t<href>${escapeXml(getResourceHref(object.key, object.customMetadata?.resourcetype === '<collection />'))}</href>`;
+	let responseXML = `<?xml version="1.0" encoding="utf-8"?>\n<multistatus xmlns="DAV:">\n\t<response>\n\t\t<href>${escapeXml(getResourceHref(object.key, isCollectionObject(object)))}</href>`;
 	for (const [status, propNames] of propstats) {
 		responseXML += `\n\t\t<propstat>\n\t\t\t<prop>\n${propNames.map((propName) => `\t\t\t\t${propName}`).join('\n')}\n\t\t\t</prop>\n\t\t\t<status>${status}</status>\n\t\t</propstat>`;
 	}
@@ -1175,10 +1228,13 @@ async function handle_copy(request: Request, bucket: R2Bucket): Promise<Response
 
 	let resource = await bucket.head(resource_path);
 	if (resource === null) {
+		resource = await bucket.head(resource_path + '/');
+	}
+	if (resource === null) {
 		return new Response('Not Found', { status: 404 });
 	}
 
-	let is_dir = resource?.customMetadata?.resourcetype === '<collection />';
+	let is_dir = isCollectionObject(resource);
 
 	if (is_dir) {
 		let depth = request.headers.get('Depth') ?? 'infinity';
@@ -1280,6 +1336,9 @@ async function handle_move(request: Request, bucket: R2Bucket): Promise<Response
 
 	let resource = await bucket.head(resource_path);
 	if (resource === null) {
+		resource = await bucket.head(resource_path + '/');
+	}
+	if (resource === null) {
 		return new Response('Not Found', { status: 404 });
 	}
 	if (resource.key === destination) {
@@ -1307,7 +1366,7 @@ async function handle_move(request: Request, bucket: R2Bucket): Promise<Response
 		}
 	}
 
-	let is_dir = resource?.customMetadata?.resourcetype === '<collection />';
+	let is_dir = isCollectionObject(resource);
 
 	if (is_dir) {
 		let depth = request.headers.get('Depth') ?? 'infinity';
@@ -1430,7 +1489,7 @@ async function handle_lock(request: Request, bucket: R2Bucket): Promise<Response
 		depth = existingLock.depth;
 	} else {
 		depth = determineLockDepth(
-			resource.customMetadata?.resourcetype,
+			isCollectionObject(resource) ? '<collection />' : resource.customMetadata?.resourcetype,
 			depthHeader as (typeof VALID_LOCK_DEPTHS)[number] | null,
 		);
 	}
@@ -1442,7 +1501,7 @@ async function handle_lock(request: Request, bucket: R2Bucket): Promise<Response
 		depth,
 		timeout,
 		expiresAt,
-		root: getResourceHref(resource.key, resource.customMetadata?.resourcetype === '<collection />'),
+		root: getResourceHref(resource.key, isCollectionObject(resource)),
 	};
 	let updatedLocks =
 		existingLock === undefined
@@ -1469,7 +1528,7 @@ async function handle_lock(request: Request, bucket: R2Bucket): Promise<Response
 				...(existingLock
 					? {}
 					: {
-							Location: getResourceHref(resource.key, resource.customMetadata?.resourcetype === '<collection />'),
+							Location: getResourceHref(resource.key, isCollectionObject(resource)),
 						}),
 			},
 		},
@@ -1531,6 +1590,7 @@ const SUPPORT_METHODS = [
 ];
 
 async function dispatch_handler(request: Request, bucket: R2Bucket): Promise<Response> {
+	try {
 	switch (request.method) {
 		case 'OPTIONS': {
 			return new Response(null, {
@@ -1583,6 +1643,12 @@ async function dispatch_handler(request: Request, bucket: R2Bucket): Promise<Res
 				},
 			});
 		}
+	}
+	} catch (error) {
+		if (error instanceof Error && error.message.startsWith('Resource path contains')) {
+			return new Response('Bad Request', { status: 400 });
+		}
+		throw error;
 	}
 }
 
