@@ -195,6 +195,14 @@ async function hasCollectionResource(bucket: R2Bucket, resourcePath: string): Pr
 	return resource?.customMetadata?.resourcetype === '<collection />';
 }
 
+async function resolveResource(bucket: R2Bucket, resourcePath: string): Promise<R2Object | null> {
+	let obj = await bucket.head(resourcePath);
+	if (obj === null) {
+		obj = await bucket.head(resourcePath + '/');
+	}
+	return obj;
+}
+
 function parseDestinationPath(destinationHeader: string, requestUrl: string): string | null {
 	try {
 		let destinationUrl = new URL(destinationHeader, requestUrl);
@@ -748,10 +756,7 @@ async function handle_get(request: Request, bucket: R2Bucket): Promise<Response>
 
 	if (request.url.endsWith('/')) {
 		if (resource_path !== '') {
-			let resource = await bucket.head(resource_path);
-			if (resource === null) {
-				resource = await bucket.head(resource_path + '/');
-			}
+			let resource = await resolveResource(bucket, resource_path);
 			if (resource === null || !isCollectionObject(resource)) {
 				return new Response('Not Found', { status: 404 });
 			}
@@ -864,7 +869,10 @@ async function handle_put(request: Request, bucket: R2Bucket): Promise<Response>
 	if (lockResponse !== null) {
 		return lockResponse;
 	}
-	let existing = await bucket.head(resource_path);
+	let existing = await resolveResource(bucket, resource_path);
+	if (existing !== null && isCollectionObject(existing)) {
+		return new Response('Method Not Allowed', { status: 405 });
+	}
 
 	// Check if the parent directory exists
 	let dirpath = getParentPath(resource_path);
@@ -908,11 +916,7 @@ async function handle_delete(request: Request, bucket: R2Bucket): Promise<Respon
 		return new Response(null, { status: 204 });
 	}
 
-	let resource = await bucket.head(resource_path);
-	if (resource === null) {
-		// Try trailing-slash key (might be a folder)
-		resource = await bucket.head(resource_path + '/');
-	}
+	let resource = await resolveResource(bucket, resource_path);
 	if (resource === null) {
 		return new Response('Not Found', { status: 404 });
 	}
@@ -961,10 +965,7 @@ async function handle_mkcol(request: Request, bucket: R2Bucket): Promise<Respons
 	}
 
 	// Check if the resource already exists (both key formats)
-	let resource = await bucket.head(resource_path);
-	if (resource === null) {
-		resource = await bucket.head(resource_path + '/');
-	}
+	let resource = await resolveResource(bucket, resource_path);
 	if (resource !== null) {
 		return new Response('Method Not Allowed', { status: 405 });
 	}
@@ -1046,10 +1047,7 @@ async function handle_propfind(request: Request, bucket: R2Bucket): Promise<Resp
 		page += generate_propfind_response(null, propfindRequest);
 		is_collection = true;
 	} else {
-		let object = await bucket.head(resource_path);
-		if (object === null) {
-			object = await bucket.head(resource_path + '/');
-		}
+		let object = await resolveResource(bucket, resource_path);
 		if (object === null) {
 			return new Response('Not Found', { status: 404 });
 		}
@@ -1103,7 +1101,7 @@ async function handle_proppatch(request: Request, bucket: R2Bucket): Promise<Res
 	}
 
 	// 检查资源是否存在
-	let object = await bucket.head(resource_path);
+	let object = await resolveResource(bucket, resource_path);
 	if (object === null) {
 		return new Response('Not Found', { status: 404 });
 	}
@@ -1221,15 +1219,12 @@ async function handle_copy(request: Request, bucket: R2Bucket): Promise<Response
 	}
 
 	// Check if the destination already exists
-	let destination_exists = await bucket.head(destination);
+	let destination_exists = await resolveResource(bucket, destination);
 	if (dont_overwrite && destination_exists) {
 		return new Response('Precondition Failed', { status: 412 });
 	}
 
-	let resource = await bucket.head(resource_path);
-	if (resource === null) {
-		resource = await bucket.head(resource_path + '/');
-	}
+	let resource = await resolveResource(bucket, resource_path);
 	if (resource === null) {
 		return new Response('Not Found', { status: 404 });
 	}
@@ -1242,8 +1237,15 @@ async function handle_copy(request: Request, bucket: R2Bucket): Promise<Response
 			case 'infinity': {
 				let prefix = resource_path + '/';
 				const copy = async (object: R2Object) => {
-					let target = destination + '/' + object.key.slice(prefix.length);
-					target = target.endsWith('/') ? target.slice(0, -1) : target;
+					let suffix = object.key.slice(prefix.length);
+					let target: string;
+					if (suffix === '') {
+						// This is the source collection marker itself
+						target = destination + '/';
+					} else {
+						target = destination + '/' + suffix;
+						// Don't strip trailing slash — it indicates a sub-collection marker
+					}
 					let src = await bucket.get(object.key);
 					if (src !== null) {
 						await bucket.put(target, src.body, {
@@ -1329,15 +1331,12 @@ async function handle_move(request: Request, bucket: R2Bucket): Promise<Response
 	}
 
 	// Check if the destination already exists
-	let destination_exists = await bucket.head(destination);
+	let destination_exists = await resolveResource(bucket, destination);
 	if (!overwrite && destination_exists) {
 		return new Response('Precondition Failed', { status: 412 });
 	}
 
-	let resource = await bucket.head(resource_path);
-	if (resource === null) {
-		resource = await bucket.head(resource_path + '/');
-	}
+	let resource = await resolveResource(bucket, resource_path);
 	if (resource === null) {
 		return new Response('Not Found', { status: 404 });
 	}
@@ -1374,8 +1373,15 @@ async function handle_move(request: Request, bucket: R2Bucket): Promise<Response
 			case 'infinity': {
 				let prefix = resource_path + '/';
 				const move = async (object: R2Object) => {
-					let target = destination + '/' + object.key.slice(prefix.length);
-					target = target.endsWith('/') ? target.slice(0, -1) : target;
+					let suffix = object.key.slice(prefix.length);
+					let target: string;
+					if (suffix === '') {
+						// This is the source collection marker itself
+						target = destination + '/';
+					} else {
+						target = destination + '/' + suffix;
+						// Don't strip trailing slash — it indicates a sub-collection marker
+					}
 					let src = await bucket.get(object.key);
 					if (src !== null) {
 						await bucket.put(target, src.body, {
@@ -1390,6 +1396,11 @@ async function handle_move(request: Request, bucket: R2Bucket): Promise<Response
 					promise_array.push(move(object));
 				}
 				await Promise.all(promise_array);
+				// Clean up legacy source marker if present
+				let legacySource = await bucket.head(resource_path);
+				if (legacySource && legacySource.customMetadata?.resourcetype === '<collection />') {
+					await bucket.delete(resource_path);
+				}
 				if (destination_exists) {
 					return new Response(null, { status: 204 });
 				} else {
@@ -1441,7 +1452,7 @@ async function handle_lock(request: Request, bucket: R2Bucket): Promise<Response
 	}
 
 	let refreshTarget = body === '' ? await findMatchingLock(request, bucket, resource_path) : null;
-	let resource = refreshTarget?.resource ?? (await bucket.head(resource_path));
+	let resource = refreshTarget?.resource ?? (await resolveResource(bucket, resource_path));
 	let currentLocks = getLockDetails(resource?.customMetadata);
 	let existingLock = refreshTarget?.lockDetails;
 	if (
@@ -1537,7 +1548,7 @@ async function handle_lock(request: Request, bucket: R2Bucket): Promise<Response
 
 async function handle_unlock(request: Request, bucket: R2Bucket): Promise<Response> {
 	let resource_path = make_resource_path(request);
-	let resource = await bucket.head(resource_path);
+	let resource = await resolveResource(bucket, resource_path);
 	if (resource === null) {
 		return new Response('Not Found', { status: 404 });
 	}
