@@ -378,13 +378,24 @@ describe('r2-webdav characterization tests', () => {
 		});
 
 		it('detects trailing-slash key collection (R2-Explorer convention)', async () => {
-			// Create parent using trailing-slash key
-			await env.bucket.put('parent/', new Uint8Array(), {
+			// Create parent using trailing-slash key with no collection metadata
+			await env.bucket.put('parent/', new Uint8Array());
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/parent/child/', { method: 'MKCOL' }),
+			);
+			expect(response.status).toBe(201);
+		});
+
+		it('detects trailing-slash key when both slash and non-slash keys exist', async () => {
+			// Both keys present — slash key is checked first
+			await env.bucket.put('both/', new Uint8Array());
+			await env.bucket.put('both', new Uint8Array(), {
 				customMetadata: { resourcetype: '<collection />' },
 			});
 
 			const response = await SELF.fetch(
-				authedRequest('http://localhost/parent/child/', { method: 'MKCOL' }),
+				authedRequest('http://localhost/both/child/', { method: 'MKCOL' }),
 			);
 			expect(response.status).toBe(201);
 		});
