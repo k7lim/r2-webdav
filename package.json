@@ -6,13 +6,16 @@
 		"deploy": "wrangler deploy",
 		"dev": "wrangler dev",
 		"start": "wrangler dev",
+		"test": "vitest run",
 		"format": "prettier . --write",
 		"format:check": "prettier . --check"
 	},
 	"devDependencies": {
+		"@cloudflare/vitest-pool-workers": "^0.14.1",
 		"@cloudflare/workers-types": "*",
 		"prettier": "^3.1.1",
 		"typescript": "^5.0.4",
+		"vitest": "^4.1.2",
 		"wrangler": "^4.15.2"
 	},
 	"type": "module",

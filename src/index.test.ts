@@ -1,0 +1,491 @@
+import { describe, it, expect, beforeEach } from 'vitest';
+import { SELF, env } from 'cloudflare:test';
+
+const AUTH_HEADER = 'Basic ' + btoa('test:test');
+
+function authedRequest(url: string, init?: RequestInit): Request {
+	const headers = new Headers(init?.headers);
+	headers.set('Authorization', AUTH_HEADER);
+	return new Request(url, { ...init, headers });
+}
+
+// Helper to clear all objects from the R2 bucket between tests
+async function clearBucket() {
+	let cursor: string | undefined;
+	do {
+		const list = await env.bucket.list({ cursor });
+		const keys = list.objects.map((o) => o.key);
+		if (keys.length > 0) await env.bucket.delete(keys);
+		cursor = list.truncated ? list.cursor : undefined;
+	} while (cursor);
+}
+
+describe('r2-webdav characterization tests', () => {
+	beforeEach(async () => {
+		await clearBucket();
+	});
+
+	// ─── Authentication ───────────────────────────────────────────────
+
+	describe('authentication', () => {
+		it('returns 401 without credentials', async () => {
+			const response = await SELF.fetch('http://localhost/', { method: 'GET' });
+			expect(response.status).toBe(401);
+			expect(response.headers.get('WWW-Authenticate')).toBe('Basic realm="webdav"');
+		});
+
+		it('returns 401 with wrong credentials', async () => {
+			const response = await SELF.fetch(
+				new Request('http://localhost/', {
+					headers: { Authorization: 'Basic ' + btoa('wrong:wrong') },
+				}),
+			);
+			expect(response.status).toBe(401);
+		});
+
+		it('OPTIONS does not require auth', async () => {
+			const response = await SELF.fetch('http://localhost/', { method: 'OPTIONS' });
+			expect(response.status).toBe(204);
+		});
+	});
+
+	// ─── handle_mkcol ─────────────────────────────────────────────────
+
+	describe('MKCOL', () => {
+		it('creates a collection and returns 201', async () => {
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/docs/', { method: 'MKCOL' }),
+			);
+			expect(response.status).toBe(201);
+
+			// Verify the trailing-slash key was created with collection metadata
+			const obj = await env.bucket.head('docs/');
+			expect(obj).not.toBeNull();
+			expect(obj!.customMetadata?.resourcetype).toBe('<collection />');
+		});
+
+		it('returns 405 when collection already exists', async () => {
+			// Create collection first
+			await env.bucket.put('docs/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/docs/', { method: 'MKCOL' }),
+			);
+			expect(response.status).toBe(405);
+		});
+
+		it('returns 409 when parent collection does not exist', async () => {
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/docs/sub/', { method: 'MKCOL' }),
+			);
+			expect(response.status).toBe(409);
+		});
+
+		it('succeeds when parent collection exists', async () => {
+			// Create parent first
+			await env.bucket.put('docs/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/docs/sub/', { method: 'MKCOL' }),
+			);
+			expect(response.status).toBe(201);
+		});
+
+		it('returns 415 when request has a body', async () => {
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/docs/', { method: 'MKCOL', body: 'some body' }),
+			);
+			expect(response.status).toBe(415);
+		});
+	});
+
+	// ─── handle_delete ────────────────────────────────────────────────
+
+	describe('DELETE', () => {
+		it('deletes a file and returns 204', async () => {
+			await env.bucket.put('file.txt', 'hello');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/file.txt', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(204);
+			expect(await env.bucket.head('file.txt')).toBeNull();
+		});
+
+		it('returns 404 for non-existent resource', async () => {
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/nonexistent.txt', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(404);
+		});
+
+		it('deletes a collection and all its children', async () => {
+			// Create collection with trailing-slash key
+			await env.bucket.put('docs/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+			await env.bucket.put('docs/a.txt', 'content a');
+			await env.bucket.put('docs/b.txt', 'content b');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/docs/', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(204);
+
+			// Verify everything is gone
+			expect(await env.bucket.head('docs/')).toBeNull();
+			expect(await env.bucket.head('docs/a.txt')).toBeNull();
+			expect(await env.bucket.head('docs/b.txt')).toBeNull();
+		});
+
+		it('DELETE / removes all objects', async () => {
+			await env.bucket.put('a.txt', 'a');
+			await env.bucket.put('b.txt', 'b');
+			await env.bucket.put('dir/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(204);
+
+			const list = await env.bucket.list();
+			expect(list.objects.length).toBe(0);
+		});
+
+		it('deletes collection with legacy non-slash marker', async () => {
+			// Legacy format: key without trailing slash but with collection metadata
+			await env.bucket.put('docs', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+			await env.bucket.put('docs/a.txt', 'content');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/docs', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(204);
+
+			expect(await env.bucket.head('docs')).toBeNull();
+			expect(await env.bucket.head('docs/a.txt')).toBeNull();
+		});
+	});
+
+	// ─── handle_get ───────────────────────────────────────────────────
+
+	describe('GET', () => {
+		it('returns file content with 200', async () => {
+			await env.bucket.put('file.txt', 'hello world', {
+				httpMetadata: { contentType: 'text/plain' },
+			});
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/file.txt', { method: 'GET' }),
+			);
+			// Worker returns 200 for non-range requests, but may return 206
+			// if R2 interprets request headers as a range request
+			expect([200, 206]).toContain(response.status);
+			expect(await response.text()).toBe('hello world');
+			expect(response.headers.get('Content-Type')).toBe('text/plain');
+		});
+
+		it('returns 404 for non-existent file', async () => {
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/nonexistent.txt', { method: 'GET' }),
+			);
+			expect(response.status).toBe(404);
+		});
+
+		it('returns HTML listing for collection (URL ending with /)', async () => {
+			await env.bucket.put('docs/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+			await env.bucket.put('docs/file1.txt', 'content1');
+			await env.bucket.put('docs/file2.txt', 'content2');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/docs/', { method: 'GET' }),
+			);
+			expect(response.status).toBe(200);
+			expect(response.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
+
+			const html = await response.text();
+			expect(html).toContain('file1.txt');
+			expect(html).toContain('file2.txt');
+			expect(html).toContain('<a href="../">');
+		});
+
+		it('returns 404 when GET /path/ but path is not a collection', async () => {
+			// Put a regular file at 'docs' (no collection metadata)
+			await env.bucket.put('docs', 'just a file');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/docs/', { method: 'GET' }),
+			);
+			expect(response.status).toBe(404);
+		});
+
+		it('GET / returns root listing (always treated as collection)', async () => {
+			await env.bucket.put('root-file.txt', 'data');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/', { method: 'GET' }),
+			);
+			expect(response.status).toBe(200);
+			const html = await response.text();
+			expect(html).toContain('root-file.txt');
+		});
+
+		it('directory detection only works with trailing slash in URL', async () => {
+			// Create collection
+			await env.bucket.put('docs/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+
+			// Without trailing slash: treats as file GET, finds nothing at 'docs' key -> 404
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/docs', { method: 'GET' }),
+			);
+			expect(response.status).toBe(404);
+		});
+	});
+
+	// ─── handle_propfind ──────────────────────────────────────────────
+
+	describe('PROPFIND', () => {
+		const PROPFIND_ALLPROP_BODY = '<?xml version="1.0" encoding="utf-8"?><propfind xmlns="DAV:"><allprop/></propfind>';
+
+		it('PROPFIND / returns 207 with root response', async () => {
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/', {
+					method: 'PROPFIND',
+					body: PROPFIND_ALLPROP_BODY,
+					headers: { Depth: '0' },
+				}),
+			);
+			expect(response.status).toBe(207);
+
+			const xml = await response.text();
+			expect(xml).toContain('<multistatus');
+			expect(xml).toContain('<href>/</href>');
+			// Root is always a collection
+			expect(xml).toContain('<collection />');
+		});
+
+		it('PROPFIND on existing file returns 207 with properties', async () => {
+			await env.bucket.put('file.txt', 'hello', {
+				httpMetadata: { contentType: 'text/plain' },
+			});
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/file.txt', {
+					method: 'PROPFIND',
+					body: PROPFIND_ALLPROP_BODY,
+					headers: { Depth: '0' },
+				}),
+			);
+			expect(response.status).toBe(207);
+
+			const xml = await response.text();
+			expect(xml).toContain('<href>/file.txt</href>');
+			expect(xml).toContain('<getcontentlength>5</getcontentlength>');
+			expect(xml).toContain('<getcontenttype>text/plain</getcontenttype>');
+			// File should NOT have collection resourcetype
+			expect(xml).toContain('<resourcetype></resourcetype>');
+		});
+
+		it('PROPFIND on non-existent resource returns 404', async () => {
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/nonexistent.txt', {
+					method: 'PROPFIND',
+					body: PROPFIND_ALLPROP_BODY,
+					headers: { Depth: '0' },
+				}),
+			);
+			expect(response.status).toBe(404);
+		});
+
+		it('PROPFIND with Depth:1 lists children', async () => {
+			await env.bucket.put('docs/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+			await env.bucket.put('docs/child1.txt', 'c1');
+			await env.bucket.put('docs/child2.txt', 'c2');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/docs/', {
+					method: 'PROPFIND',
+					body: PROPFIND_ALLPROP_BODY,
+					headers: { Depth: '1' },
+				}),
+			);
+			expect(response.status).toBe(207);
+
+			const xml = await response.text();
+			// Should contain the collection itself plus children
+			expect(xml).toContain('<href>/docs/</href>');
+			expect(xml).toContain('child1.txt');
+			expect(xml).toContain('child2.txt');
+		});
+
+		it('PROPFIND on collection shows collection resourcetype', async () => {
+			await env.bucket.put('mydir/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/mydir/', {
+					method: 'PROPFIND',
+					body: PROPFIND_ALLPROP_BODY,
+					headers: { Depth: '0' },
+				}),
+			);
+			expect(response.status).toBe(207);
+
+			const xml = await response.text();
+			expect(xml).toContain('<collection />');
+		});
+
+		it('PROPFIND on file shows empty resourcetype', async () => {
+			await env.bucket.put('plain.txt', 'data');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/plain.txt', {
+					method: 'PROPFIND',
+					body: PROPFIND_ALLPROP_BODY,
+					headers: { Depth: '0' },
+				}),
+			);
+			expect(response.status).toBe(207);
+
+			const xml = await response.text();
+			expect(xml).toContain('<resourcetype></resourcetype>');
+		});
+	});
+
+	// ─── hasCollectionResource (tested via MKCOL parent checks) ───────
+
+	describe('hasCollectionResource (via MKCOL/PUT parent checks)', () => {
+		it('root is always a collection (MKCOL at top-level succeeds)', async () => {
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/top/', { method: 'MKCOL' }),
+			);
+			expect(response.status).toBe(201);
+		});
+
+		it('detects trailing-slash key collection (R2-Explorer convention)', async () => {
+			// Create parent using trailing-slash key
+			await env.bucket.put('parent/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/parent/child/', { method: 'MKCOL' }),
+			);
+			expect(response.status).toBe(201);
+		});
+
+		it('detects legacy non-slash key with collection metadata', async () => {
+			// Create parent using legacy format (no trailing slash)
+			await env.bucket.put('legacy', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/legacy/child/', { method: 'MKCOL' }),
+			);
+			expect(response.status).toBe(201);
+		});
+
+		it('PUT also checks parent collection exists', async () => {
+			// Try PUT into a non-existent parent directory
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/nodir/file.txt', {
+					method: 'PUT',
+					body: 'content',
+				}),
+			);
+			expect(response.status).toBe(409);
+		});
+	});
+
+	// ─── fromR2Object (tested indirectly via PROPFIND XML) ────────────
+
+	describe('fromR2Object (via PROPFIND response)', () => {
+		const PROPFIND_ALLPROP_BODY = '<?xml version="1.0" encoding="utf-8"?><propfind xmlns="DAV:"><allprop/></propfind>';
+
+		it('null object (root) returns collection with current timestamps', async () => {
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/', {
+					method: 'PROPFIND',
+					body: PROPFIND_ALLPROP_BODY,
+					headers: { Depth: '0' },
+				}),
+			);
+			const xml = await response.text();
+
+			// Root: null object -> resourcetype is collection
+			expect(xml).toContain('<collection />');
+			// Root: contentlength is 0
+			expect(xml).toContain('<getcontentlength>0</getcontentlength>');
+		});
+
+		it('file object returns correct properties', async () => {
+			await env.bucket.put('test.txt', 'twelve chars', {
+				httpMetadata: { contentType: 'text/plain' },
+			});
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/test.txt', {
+					method: 'PROPFIND',
+					body: PROPFIND_ALLPROP_BODY,
+					headers: { Depth: '0' },
+				}),
+			);
+			const xml = await response.text();
+
+			expect(xml).toContain('<getcontentlength>12</getcontentlength>');
+			expect(xml).toContain('<getcontenttype>text/plain</getcontenttype>');
+			expect(xml).toContain('<resourcetype></resourcetype>');
+			expect(xml).toContain('<getetag>');
+		});
+
+		it('trailing-slash collection returns collection resourcetype', async () => {
+			await env.bucket.put('folder/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/folder/', {
+					method: 'PROPFIND',
+					body: PROPFIND_ALLPROP_BODY,
+					headers: { Depth: '0' },
+				}),
+			);
+			const xml = await response.text();
+			expect(xml).toContain('<collection />');
+		});
+	});
+
+	// ─── decodeResourcePath behavior ──────────────────────────────────
+
+	describe('decodeResourcePath (trailing slash stripping)', () => {
+		it('MKCOL /docs/ stores key as docs/ (trailing slash added by handler)', async () => {
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/docs/', { method: 'MKCOL' }),
+			);
+			expect(response.status).toBe(201);
+
+			// resource_path is "docs" (stripped), handler puts at "docs/"
+			const obj = await env.bucket.head('docs/');
+			expect(obj).not.toBeNull();
+			// The non-slash key should NOT exist
+			const noSlash = await env.bucket.head('docs');
+			expect(noSlash).toBeNull();
+		});
+	});
+});
