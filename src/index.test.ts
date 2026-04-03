@@ -488,4 +488,76 @@ describe('r2-webdav characterization tests', () => {
 			expect(noSlash).toBeNull();
 		});
 	});
+
+	// ─── validateResourcePath ────────────────────────────────────────
+
+	describe('validateResourcePath', () => {
+		it('rejects paths with control characters', async () => {
+			// %00 decodes to null byte via decodeResourcePath
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/foo%00bar', { method: 'HEAD' }),
+			);
+			expect(response.status).toBe(400);
+		});
+
+		it('URL parser normalizes .. traversal before it reaches the handler', async () => {
+			// %2e%2e is resolved by the URL constructor, so .. never reaches validateResourcePath.
+			// This is defense-in-depth: the validator catches .. if URL parsing is ever bypassed.
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/foo/%2e%2e/etc/passwd', { method: 'HEAD' }),
+			);
+			// URL normalizes to /etc/passwd, which is just a 404 (not 400)
+			expect(response.status).toBe(404);
+		});
+
+		it('URL parser normalizes . segments before they reach the handler', async () => {
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/foo/%2e/bar', { method: 'HEAD' }),
+			);
+			// URL normalizes to /foo/bar, which is just a 404 (not 400)
+			expect(response.status).toBe(404);
+		});
+
+		it('rejects paths with double-encoded percent sequences', async () => {
+			// %252F -> decodeURIComponent -> %2F -> validateResourcePath rejects
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/foo%252Fbar', { method: 'HEAD' }),
+			);
+			expect(response.status).toBe(400);
+		});
+
+		it('rejects paths with encoded query character', async () => {
+			// %3F -> decodeURIComponent -> ? -> validateResourcePath rejects
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/foo%3Fbar', { method: 'HEAD' }),
+			);
+			expect(response.status).toBe(400);
+		});
+
+		it('rejects paths with encoded fragment character', async () => {
+			// %23 -> decodeURIComponent -> # -> validateResourcePath rejects
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/foo%23bar', { method: 'HEAD' }),
+			);
+			expect(response.status).toBe(400);
+		});
+
+		it('allows clean paths through', async () => {
+			// A clean path should not trigger 400 (404 is fine - file doesn't exist)
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/valid-file.txt', { method: 'HEAD' }),
+			);
+			expect(response.status).not.toBe(400);
+		});
+
+		it('allows root path through', async () => {
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/', {
+					method: 'PROPFIND',
+					headers: { Depth: '0' },
+				}),
+			);
+			expect(response.status).not.toBe(400);
+		});
+	});
 });
