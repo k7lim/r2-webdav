@@ -539,6 +539,35 @@ describe('r2-webdav characterization tests', () => {
 			expect(list.objects.length).toBe(0);
 		});
 
+		it('DELETE / (root) wipes .trash/ entries created by prior soft-deletes', async () => {
+			// 1. PUT some files
+			await env.bucket.put('keep.txt', 'keep');
+			await env.bucket.put('remove1.txt', 'r1');
+			await env.bucket.put('remove2.txt', 'r2');
+
+			// 2. DELETE individual files to trigger soft-delete → .trash/
+			await SELF.fetch(authedRequest('http://localhost/remove1.txt', { method: 'DELETE' }));
+			await SELF.fetch(authedRequest('http://localhost/remove2.txt', { method: 'DELETE' }));
+
+			// 3. Verify .trash/ entries exist alongside the live file
+			const trashList = await env.bucket.list({ prefix: '.trash/' });
+			expect(trashList.objects.length).toBeGreaterThanOrEqual(2);
+			const liveObj = await env.bucket.head('keep.txt');
+			expect(liveObj).not.toBeNull();
+
+			// 4. DELETE / (root) — hard-delete everything
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/', { method: 'DELETE' }),
+			);
+
+			// 5. Verify response is 204
+			expect(response.status).toBe(204);
+
+			// 6. Verify ALL objects gone — both live files AND .trash/ entries
+			const allObjects = await env.bucket.list();
+			expect(allObjects.objects.length).toBe(0);
+		});
+
 		it('DELETE non-existent file returns 404', async () => {
 			const response = await SELF.fetch(
 				authedRequest('http://localhost/ghost.txt', { method: 'DELETE' }),
