@@ -450,6 +450,82 @@ describe('r2-webdav characterization tests', () => {
 			expect(trashObj!.customMetadata?.schema_version).toBe('1');
 		});
 
+		it('DELETE collection removes both trailing-slash and legacy directory markers', async () => {
+			// Create both marker formats
+			await env.bucket.put('docs/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+			await env.bucket.put('docs', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+			await env.bucket.put('docs/file.txt', 'content');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/docs/', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(204);
+
+			// Both markers gone
+			expect(await env.bucket.head('docs/')).toBeNull();
+			expect(await env.bucket.head('docs')).toBeNull();
+
+			// Markers are NOT in trash (they're metadata-only)
+			const list = await env.bucket.list({ prefix: '.trash/' });
+			const trashKeys = list.objects.map((o) => o.key);
+			expect(trashKeys.length).toBe(1);
+			expect(trashKeys[0]).toMatch(/\/docs\/file\.txt$/);
+		});
+
+		it('DELETE empty collection removes markers without creating trash entries', async () => {
+			await env.bucket.put('empty/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/empty/', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(204);
+
+			expect(await env.bucket.head('empty/')).toBeNull();
+
+			// No trash entries created
+			const list = await env.bucket.list({ prefix: '.trash/' });
+			expect(list.objects.length).toBe(0);
+		});
+
+		it('DELETE nested collection trashes all nested children', async () => {
+			await env.bucket.put('parent/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+			await env.bucket.put('parent/child/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+			await env.bucket.put('parent/top.txt', 'top');
+			await env.bucket.put('parent/child/deep.txt', 'deep');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/parent/', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(204);
+
+			// All originals gone
+			expect(await env.bucket.head('parent/')).toBeNull();
+			expect(await env.bucket.head('parent/child/')).toBeNull();
+			expect(await env.bucket.head('parent/top.txt')).toBeNull();
+			expect(await env.bucket.head('parent/child/deep.txt')).toBeNull();
+
+			// Both files trashed (not directory markers)
+			const list = await env.bucket.list({ prefix: '.trash/' });
+			const trashKeys = list.objects.map((o) => o.key);
+			expect(trashKeys.length).toBe(2);
+			expect(trashKeys.some((k) => k.endsWith('/parent/top.txt'))).toBe(true);
+			expect(trashKeys.some((k) => k.endsWith('/parent/child/deep.txt'))).toBe(true);
+
+			// All share the same timestamp-random prefix
+			const prefixes = trashKeys.map((k) => k.split('/').slice(0, 2).join('/'));
+			expect(prefixes[0]).toBe(prefixes[1]);
+		});
+
 		it('DELETE / (root) still hard-deletes (no trash)', async () => {
 			await env.bucket.put('a.txt', 'a');
 			await env.bucket.put('b.txt', 'b');
