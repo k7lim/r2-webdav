@@ -1066,6 +1066,146 @@ describe('r2-webdav characterization tests', () => {
 		});
 	});
 
+	// ─── Listing behavior characterization (B6) ────────────────────
+	// These tests lock in current listing behavior BEFORE adding
+	// any .trash/ or dot-prefix filtering.
+
+	describe('listing behavior characterization', () => {
+		it('root PROPFIND depth 1 returns files at root', async () => {
+			// Create a mix of files and folders at root
+			await env.bucket.put('readme.txt', 'hello');
+			await env.bucket.put('notes.md', 'notes');
+			await env.bucket.put('photos/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+			await env.bucket.put('photos/pic.jpg', 'img');
+			await env.bucket.put('docs/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/', {
+					method: 'PROPFIND',
+					headers: { Depth: '1' },
+				}),
+			);
+			expect(response.status).toBe(207);
+
+			const xml = await response.text();
+			// Root itself
+			expect(xml).toContain('<href>/</href>');
+			// Top-level files appear
+			expect(xml).toContain('readme.txt');
+			expect(xml).toContain('notes.md');
+			// Folder marker keys (trailing-slash) are consumed by R2's delimiter
+			// listing as delimited prefixes and listAll does NOT yield them —
+			// so folders do NOT appear in depth-1 PROPFIND at root
+			expect(xml).not.toContain('photos');
+			expect(xml).not.toContain('docs');
+			// Nested file should also NOT appear (delimiter scoping)
+			expect(xml).not.toContain('pic.jpg');
+		});
+
+		it('nested directory PROPFIND returns only subfolder contents', async () => {
+			// Create structure: sub/ with children, and a root-level file
+			await env.bucket.put('sub/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+			await env.bucket.put('sub/alpha.txt', 'a');
+			await env.bucket.put('sub/beta.txt', 'b');
+			await env.bucket.put('root-only.txt', 'should not appear');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/sub/', {
+					method: 'PROPFIND',
+					headers: { Depth: '1' },
+				}),
+			);
+			expect(response.status).toBe(207);
+
+			const xml = await response.text();
+			expect(xml).toContain('<href>/sub/</href>');
+			expect(xml).toContain('alpha.txt');
+			expect(xml).toContain('beta.txt');
+			// Root-level file must not leak into subfolder listing
+			expect(xml).not.toContain('root-only.txt');
+		});
+
+		it('dot-prefixed keys appear in listings (current behavior)', async () => {
+			// Current behavior: no dot-prefix filtering exists
+			await env.bucket.put('.hidden', 'secret');
+			await env.bucket.put('.DS_Store', 'mac junk');
+			await env.bucket.put('normal.txt', 'visible');
+
+			// PROPFIND listing
+			const propfindResponse = await SELF.fetch(
+				authedRequest('http://localhost/', {
+					method: 'PROPFIND',
+					headers: { Depth: '1' },
+				}),
+			);
+			expect(propfindResponse.status).toBe(207);
+			const xml = await propfindResponse.text();
+			expect(xml).toContain('.hidden');
+			expect(xml).toContain('.DS_Store');
+			expect(xml).toContain('normal.txt');
+
+			// GET directory listing
+			const getResponse = await SELF.fetch(
+				authedRequest('http://localhost/', { method: 'GET' }),
+			);
+			expect(getResponse.status).toBe(200);
+			const html = await getResponse.text();
+			expect(html).toContain('.hidden');
+			expect(html).toContain('.DS_Store');
+			expect(html).toContain('normal.txt');
+		});
+
+		it('root GET listing returns files as HTML but not folders', async () => {
+			await env.bucket.put('file-a.txt', 'a');
+			await env.bucket.put('file-b.txt', 'b');
+			await env.bucket.put('folder/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+			await env.bucket.put('folder/nested.txt', 'nested');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/', { method: 'GET' }),
+			);
+			expect(response.status).toBe(200);
+			expect(response.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
+
+			const html = await response.text();
+			expect(html).toContain('file-a.txt');
+			expect(html).toContain('file-b.txt');
+			// Folder marker keys are consumed by R2 delimiter listing as
+			// delimited prefixes — listAll doesn't yield them, so folders
+			// do NOT appear in root GET listings
+			expect(html).not.toContain('folder');
+		});
+
+		it('empty directory PROPFIND returns folder itself but no children', async () => {
+			await env.bucket.put('empty/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/empty/', {
+					method: 'PROPFIND',
+					headers: { Depth: '1' },
+				}),
+			);
+			expect(response.status).toBe(207);
+
+			const xml = await response.text();
+			// The folder itself should appear
+			expect(xml).toContain('<href>/empty/</href>');
+			// Only one <response> block (the folder itself, no children)
+			const responseMatches = xml.match(/<response>/g);
+			expect(responseMatches).toHaveLength(1);
+		});
+	});
+
 	// ─── R2 bucket soft-delete primitive probe ───────────────────────
 	// Confirms the miniflare R2 implementation supports the
 	// get → put (different key) → delete (original) sequence.
