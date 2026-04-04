@@ -958,4 +958,46 @@ describe('r2-webdav characterization tests', () => {
 			expect(response.status).not.toBe(400);
 		});
 	});
+
+	// ─── R2 bucket soft-delete primitive probe ───────────────────────
+	// Confirms the miniflare R2 implementation supports the
+	// get → put (different key) → delete (original) sequence.
+
+	describe('R2 bucket soft-delete primitive probe', () => {
+		it('get → put (different key with body) → delete (original) all succeed', async () => {
+			// 1. PUT an object
+			await env.bucket.put('original.txt', 'precious data', {
+				customMetadata: { author: 'test' },
+			});
+
+			// 2. GET the object
+			const obj = await env.bucket.get('original.txt');
+			expect(obj).not.toBeNull();
+			expect(await obj!.text()).toBe('precious data');
+
+			// 3. PUT to a different key with the body from GET
+			// (re-fetch since body was consumed)
+			const obj2 = await env.bucket.get('original.txt');
+			await env.bucket.put('.trash/probe/original.txt', obj2!.body, {
+				customMetadata: {
+					...obj2!.customMetadata,
+					trash_original_key: 'original.txt',
+				},
+			});
+
+			// 4. DELETE the original
+			await env.bucket.delete('original.txt');
+
+			// 5. Verify: original is gone
+			const gone = await env.bucket.head('original.txt');
+			expect(gone).toBeNull();
+
+			// 6. Verify: trash copy exists with correct body and metadata
+			const trashObj = await env.bucket.get('.trash/probe/original.txt');
+			expect(trashObj).not.toBeNull();
+			expect(await trashObj!.text()).toBe('precious data');
+			expect(trashObj!.customMetadata?.author).toBe('test');
+			expect(trashObj!.customMetadata?.trash_original_key).toBe('original.txt');
+		});
+	});
 });
