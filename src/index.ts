@@ -773,7 +773,7 @@ async function handle_get(request: Request, bucket: R2Bucket): Promise<Response>
 			if (object.key === resource_path || object.key === resource_path + '/') {
 				continue;
 			}
-			if (object.key.startsWith('.trash/')) continue;
+			if (RESERVED_PREFIXES.some(p => object.key.startsWith(p))) continue;
 			let href = getResourceHref(object.key, isCollectionObject(object));
 			page += `<a href="${escapeXml(href)}">${escapeXml(
 				object.httpMetadata?.contentDisposition ?? object.key.slice(prefix.length),
@@ -1115,7 +1115,7 @@ async function handle_propfind(request: Request, bucket: R2Bucket): Promise<Resp
 					let prefix = resource_path === '' ? resource_path : resource_path + '/';
 					for await (let object of listAll(bucket, prefix)) {
 						if (object.key === resource_path || object.key === resource_path + '/') continue;
-						if (object.key.startsWith('.trash/')) continue;
+						if (RESERVED_PREFIXES.some(p => object.key.startsWith(p))) continue;
 						page += generate_propfind_response(object, propfindRequest);
 					}
 				}
@@ -1125,7 +1125,7 @@ async function handle_propfind(request: Request, bucket: R2Bucket): Promise<Resp
 					let prefix = resource_path === '' ? resource_path : resource_path + '/';
 					for await (let object of listAll(bucket, prefix, true)) {
 						if (object.key === resource_path || object.key === resource_path + '/') continue;
-						if (object.key.startsWith('.trash/')) continue;
+						if (RESERVED_PREFIXES.some(p => object.key.startsWith(p))) continue;
 						page += generate_propfind_response(object, propfindRequest);
 					}
 				}

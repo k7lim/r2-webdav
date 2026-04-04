@@ -1227,6 +1227,68 @@ describe('r2-webdav characterization tests', () => {
 		});
 	});
 
+	// ─── .versions/ and .operations/ listing exclusion ───────────────
+
+	describe('.versions/ and .operations/ listing exclusion', () => {
+		it('GET listing excludes .versions/ objects', async () => {
+			await env.bucket.put('visible.txt', 'hi');
+			await env.bucket.put('.versions/2026-01-01T00:00:00.000Z/visible.txt', 'old version');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/', { method: 'GET' }),
+			);
+			const body = await response.text();
+			expect(body).toContain('visible.txt');
+			expect(body).not.toContain('.versions');
+		});
+
+		it('GET listing excludes .operations/ objects', async () => {
+			await env.bucket.put('visible.txt', 'hi');
+			await env.bucket.put('.operations/pending/op-001.json', '{"op":"move"}');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/', { method: 'GET' }),
+			);
+			const body = await response.text();
+			expect(body).toContain('visible.txt');
+			expect(body).not.toContain('.operations');
+		});
+
+		it('PROPFIND depth 1 excludes .versions/ and .operations/ objects', async () => {
+			await env.bucket.put('visible.txt', 'hi');
+			await env.bucket.put('.versions/2026-01-01T00:00:00.000Z/visible.txt', 'old version');
+			await env.bucket.put('.operations/pending/op-001.json', '{"op":"move"}');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/', {
+					method: 'PROPFIND',
+					headers: { Depth: '1' },
+				}),
+			);
+			const body = await response.text();
+			expect(body).toContain('visible.txt');
+			expect(body).not.toContain('.versions');
+			expect(body).not.toContain('.operations');
+		});
+
+		it('PROPFIND infinity excludes .versions/ and .operations/ objects', async () => {
+			await env.bucket.put('visible.txt', 'hi');
+			await env.bucket.put('.versions/2026-01-01T00:00:00.000Z/visible.txt', 'old version');
+			await env.bucket.put('.operations/pending/op-001.json', '{"op":"move"}');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/', {
+					method: 'PROPFIND',
+					headers: { Depth: 'infinity' },
+				}),
+			);
+			const body = await response.text();
+			expect(body).toContain('visible.txt');
+			expect(body).not.toContain('.versions');
+			expect(body).not.toContain('.operations');
+		});
+	});
+
 	// ─── Listing behavior characterization (B6) ────────────────────
 	// These tests lock in current listing behavior BEFORE adding
 	// any .trash/ or dot-prefix filtering.
