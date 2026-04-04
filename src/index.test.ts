@@ -580,6 +580,62 @@ describe('r2-webdav characterization tests', () => {
 		});
 	});
 
+	// ─── reserved-prefix enforcement ─────────────────────────────────
+
+	describe('reserved-prefix enforcement', () => {
+		it('PUT to .trash/evil returns 403', async () => {
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/.trash/evil', { method: 'PUT', body: 'data' }),
+			);
+			expect(response.status).toBe(403);
+			expect(await response.text()).toContain('Reserved prefix');
+		});
+
+		it('MKCOL .trash/evil/ returns 403', async () => {
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/.trash/evil/', { method: 'MKCOL' }),
+			);
+			expect(response.status).toBe(403);
+			expect(await response.text()).toContain('Reserved prefix');
+		});
+
+		it('PUT to .versions/evil returns 403', async () => {
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/.versions/evil', { method: 'PUT', body: 'data' }),
+			);
+			expect(response.status).toBe(403);
+		});
+
+		it('PUT to .operations/evil returns 403', async () => {
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/.operations/evil', { method: 'PUT', body: 'data' }),
+			);
+			expect(response.status).toBe(403);
+		});
+
+		it('PUT to .trashcan is NOT blocked (no trailing slash match)', async () => {
+			// Create parent collection first
+			await env.bucket.put('/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/.trashcan', { method: 'PUT', body: 'data' }),
+			);
+			expect(response.status).not.toBe(403);
+		});
+
+		it('PUT to normal/file.txt is not affected', async () => {
+			// Create parent collection
+			await env.bucket.put('normal/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/normal/file.txt', { method: 'PUT', body: 'data' }),
+			);
+			expect(response.status).not.toBe(403);
+		});
+	});
+
 	// ─── .trash/ listing exclusion ────────────────────────────────────
 
 	describe('.trash/ listing exclusion', () => {

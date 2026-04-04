@@ -860,12 +860,17 @@ function calcContentRange(object: R2ObjectBody) {
 	return { rangeOffset, rangeEnd };
 }
 
+const RESERVED_PREFIXES = ['.trash/', '.versions/', '.operations/'];
+
 async function handle_put(request: Request, bucket: R2Bucket): Promise<Response> {
 	if (request.url.endsWith('/')) {
 		return new Response('Method Not Allowed', { status: 405 });
 	}
 
 	let resource_path = make_resource_path(request);
+	if (RESERVED_PREFIXES.some(prefix => resource_path.startsWith(prefix))) {
+		return new Response('Reserved prefix: keys starting with .trash/, .versions/, .operations/ cannot be created directly.', { status: 403 });
+	}
 	let lockResponse = await assertLockPermission(request, bucket, resource_path);
 	if (lockResponse !== null) {
 		return lockResponse;
@@ -1001,6 +1006,9 @@ async function handle_mkcol(request: Request, bucket: R2Bucket): Promise<Respons
 	}
 
 	let resource_path = make_resource_path(request);
+	if (RESERVED_PREFIXES.some(prefix => resource_path.startsWith(prefix))) {
+		return new Response('Reserved prefix: keys starting with .trash/, .versions/, .operations/ cannot be created directly.', { status: 403 });
+	}
 	let lockResponse = await assertLockPermission(request, bucket, resource_path);
 	if (lockResponse !== null) {
 		return lockResponse;
