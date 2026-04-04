@@ -175,6 +175,113 @@ describe('r2-webdav characterization tests', () => {
 		});
 	});
 
+	// ─── B5: handle_delete characterization tests ───────────────────
+
+	describe('handle_delete characterization', () => {
+		it('DELETE single file (exists) returns 204 and file is gone', async () => {
+			await env.bucket.put('target.txt', 'some content');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/target.txt', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(204);
+
+			// File no longer accessible via GET
+			const getResponse = await SELF.fetch(
+				authedRequest('http://localhost/target.txt', { method: 'GET' }),
+			);
+			expect(getResponse.status).toBe(404);
+		});
+
+		it('DELETE single file (does not exist) returns 404', async () => {
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/no-such-file.txt', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(404);
+		});
+
+		it('DELETE collection with children returns 204 and removes all', async () => {
+			// Create collection
+			await SELF.fetch(
+				authedRequest('http://localhost/folder/', { method: 'MKCOL' }),
+			);
+			// Add children
+			await env.bucket.put('folder/child1.txt', 'c1');
+			await env.bucket.put('folder/child2.txt', 'c2');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/folder/', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(204);
+
+			// Children gone
+			expect(await env.bucket.head('folder/child1.txt')).toBeNull();
+			expect(await env.bucket.head('folder/child2.txt')).toBeNull();
+			// Folder marker gone
+			expect(await env.bucket.head('folder/')).toBeNull();
+		});
+
+		it('DELETE empty collection returns 204 and marker is gone', async () => {
+			await SELF.fetch(
+				authedRequest('http://localhost/empty-dir/', { method: 'MKCOL' }),
+			);
+			// Verify marker exists
+			expect(await env.bucket.head('empty-dir/')).not.toBeNull();
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/empty-dir/', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(204);
+			expect(await env.bucket.head('empty-dir/')).toBeNull();
+		});
+
+		it('DELETE / (root) returns 204 and removes all objects', async () => {
+			await env.bucket.put('x.txt', 'x');
+			await env.bucket.put('y.txt', 'y');
+			await env.bucket.put('sub/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+			await env.bucket.put('sub/z.txt', 'z');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(204);
+
+			const list = await env.bucket.list();
+			expect(list.objects.length).toBe(0);
+		});
+
+		it('DELETE file with special characters in key returns 204', async () => {
+			await env.bucket.put('my file (1).txt', 'spaces and parens');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/my%20file%20(1).txt', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(204);
+
+			const getResponse = await SELF.fetch(
+				authedRequest('http://localhost/my%20file%20(1).txt', { method: 'GET' }),
+			);
+			expect(getResponse.status).toBe(404);
+		});
+
+		it('DELETE file with customMetadata returns 204', async () => {
+			await env.bucket.put('annotated.txt', 'data with metadata', {
+				httpMetadata: { contentType: 'text/plain' },
+				customMetadata: { author: 'tester', version: '3' },
+			});
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/annotated.txt', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(204);
+
+			// Original key is gone
+			expect(await env.bucket.head('annotated.txt')).toBeNull();
+		});
+	});
+
 	// ─── Characterization: DELETE seam (get→put→delete) ──────────────
 
 	describe('DELETE seam characterization', () => {
