@@ -773,6 +773,7 @@ async function handle_get(request: Request, bucket: R2Bucket): Promise<Response>
 			if (object.key === resource_path || object.key === resource_path + '/') {
 				continue;
 			}
+			if (object.key.startsWith('.trash/')) continue;
 			let href = getResourceHref(object.key, isCollectionObject(object));
 			page += `<a href="${escapeXml(href)}">${escapeXml(
 				object.httpMetadata?.contentDisposition ?? object.key.slice(prefix.length),
@@ -921,18 +922,59 @@ async function handle_delete(request: Request, bucket: R2Bucket): Promise<Respon
 		return new Response('Not Found', { status: 404 });
 	}
 	if (!isCollectionObject(resource)) {
-		await bucket.delete(resource_path);
+		const timestamp = new Date().toISOString();
+		const randomSuffix = Math.random().toString(36).substring(2, 6);
+		const trashKey = `.trash/${timestamp}-${randomSuffix}/${resource_path}`;
+		const object = await bucket.get(resource_path);
+		if (object) {
+			await bucket.put(trashKey, object.body, {
+				httpMetadata: object.httpMetadata,
+				customMetadata: {
+					...object.customMetadata,
+					schema_version: '1',
+					trash_original_key: resource_path,
+					trash_deleted_at: timestamp,
+					trash_deleted_by: 'webdav',
+				},
+			});
+			await bucket.delete(resource_path);
+		} else {
+			return new Response('Not Found', { status: 404 });
+		}
 		return new Response(null, { status: 204 });
 	}
 
-	// Delete all child objects
+	// Soft-delete all child objects to .trash/
+	const timestamp = new Date().toISOString();
+	const randomSuffix = Math.random().toString(36).substring(2, 6);
 	let r2_objects,
 		cursor: string | undefined = undefined;
 	do {
 		r2_objects = await bucket.list({
 			prefix: resource_path + '/',
 			cursor: cursor,
+			// @ts-ignore
+			include: ['httpMetadata', 'customMetadata'],
 		});
+		for (const obj of r2_objects.objects) {
+			// Skip directory markers — they get hard-deleted, not trashed
+			if (isCollectionObject(obj)) continue;
+			const fullObject = await bucket.get(obj.key);
+			if (fullObject) {
+				const trashKey = `.trash/${timestamp}-${randomSuffix}/${obj.key}`;
+				await bucket.put(trashKey, fullObject.body, {
+					httpMetadata: fullObject.httpMetadata,
+					customMetadata: {
+						...fullObject.customMetadata,
+						schema_version: '1',
+						trash_original_key: obj.key,
+						trash_deleted_at: timestamp,
+						trash_deleted_by: 'webdav',
+					},
+				});
+			}
+		}
+		// Delete all keys in this batch (including directory markers)
 		let keys = r2_objects.objects.map((object) => object.key);
 		if (keys.length > 0) {
 			await bucket.delete(keys);
@@ -1065,6 +1107,7 @@ async function handle_propfind(request: Request, bucket: R2Bucket): Promise<Resp
 					let prefix = resource_path === '' ? resource_path : resource_path + '/';
 					for await (let object of listAll(bucket, prefix)) {
 						if (object.key === resource_path || object.key === resource_path + '/') continue;
+						if (object.key.startsWith('.trash/')) continue;
 						page += generate_propfind_response(object, propfindRequest);
 					}
 				}
@@ -1074,6 +1117,7 @@ async function handle_propfind(request: Request, bucket: R2Bucket): Promise<Resp
 					let prefix = resource_path === '' ? resource_path : resource_path + '/';
 					for await (let object of listAll(bucket, prefix, true)) {
 						if (object.key === resource_path || object.key === resource_path + '/') continue;
+						if (object.key.startsWith('.trash/')) continue;
 						page += generate_propfind_response(object, propfindRequest);
 					}
 				}

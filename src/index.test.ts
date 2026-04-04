@@ -175,6 +175,289 @@ describe('r2-webdav characterization tests', () => {
 		});
 	});
 
+	// ─── Characterization: DELETE seam (get→put→delete) ──────────────
+
+	describe('DELETE seam characterization', () => {
+		it('bucket supports get→put(different key)→delete(original) sequence', async () => {
+			// Verifies the R2 fake supports the soft-delete pattern:
+			// get original → put to new key → delete original
+			await env.bucket.put('original.txt', 'hello', {
+				httpMetadata: { contentType: 'text/plain' },
+				customMetadata: { author: 'test' },
+			});
+
+			const obj = await env.bucket.get('original.txt');
+			expect(obj).not.toBeNull();
+
+			// Copy to a different key with additional metadata
+			await env.bucket.put('copy.txt', obj!.body, {
+				httpMetadata: obj!.httpMetadata,
+				customMetadata: {
+					...obj!.customMetadata,
+					extra_field: 'added',
+				},
+			});
+
+			// Delete original
+			await env.bucket.delete('original.txt');
+
+			// Original gone, copy exists with merged metadata
+			expect(await env.bucket.head('original.txt')).toBeNull();
+			const copy = await env.bucket.head('copy.txt');
+			expect(copy).not.toBeNull();
+			expect(copy!.customMetadata?.author).toBe('test');
+			expect(copy!.customMetadata?.extra_field).toBe('added');
+		});
+
+		it('DELETE file returns 204 and removes original key', async () => {
+			await env.bucket.put('file.txt', 'content');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/file.txt', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(204);
+			expect(await env.bucket.head('file.txt')).toBeNull();
+		});
+
+		it('DELETE collection returns 204 and removes all children', async () => {
+			await env.bucket.put('docs/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+			await env.bucket.put('docs/a.txt', 'a');
+			await env.bucket.put('docs/b.txt', 'b');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/docs/', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(204);
+			expect(await env.bucket.head('docs/')).toBeNull();
+			expect(await env.bucket.head('docs/a.txt')).toBeNull();
+			expect(await env.bucket.head('docs/b.txt')).toBeNull();
+		});
+
+		it('DELETE / (root) hard-deletes everything', async () => {
+			await env.bucket.put('a.txt', 'a');
+			await env.bucket.put('b.txt', 'b');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(204);
+
+			const list = await env.bucket.list();
+			expect(list.objects.length).toBe(0);
+		});
+	});
+
+	// ─── Soft-delete (trash) ──────────────────────────────────────────
+
+	describe('soft-delete', () => {
+		it('DELETE file moves it to .trash/ with correct metadata', async () => {
+			await env.bucket.put('report.pdf', 'pdf-content', {
+				httpMetadata: { contentType: 'application/pdf' },
+				customMetadata: { author: 'alice' },
+			});
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/report.pdf', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(204);
+
+			// Original key is gone
+			expect(await env.bucket.head('report.pdf')).toBeNull();
+
+			// Find the trash key
+			const list = await env.bucket.list({ prefix: '.trash/' });
+			expect(list.objects.length).toBe(1);
+			const trashKey = list.objects[0].key;
+			expect(trashKey).toMatch(/^\.trash\/\d{4}-.*\/report\.pdf$/);
+
+			// Verify metadata
+			const trashObj = await env.bucket.head(trashKey);
+			expect(trashObj).not.toBeNull();
+			expect(trashObj!.customMetadata?.schema_version).toBe('1');
+			expect(trashObj!.customMetadata?.trash_original_key).toBe('report.pdf');
+			expect(trashObj!.customMetadata?.trash_deleted_at).toBeTruthy();
+			expect(trashObj!.customMetadata?.trash_deleted_by).toBe('webdav');
+			// Original metadata preserved
+			expect(trashObj!.customMetadata?.author).toBe('alice');
+		});
+
+		it('DELETE file preserves content in trash', async () => {
+			await env.bucket.put('data.txt', 'important data');
+
+			await SELF.fetch(
+				authedRequest('http://localhost/data.txt', { method: 'DELETE' }),
+			);
+
+			const list = await env.bucket.list({ prefix: '.trash/' });
+			const trashObj = await env.bucket.get(list.objects[0].key);
+			expect(await trashObj!.text()).toBe('important data');
+		});
+
+		it('DELETE collection moves all children to .trash/', async () => {
+			await env.bucket.put('docs/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+			await env.bucket.put('docs/a.txt', 'content a');
+			await env.bucket.put('docs/b.txt', 'content b');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/docs/', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(204);
+
+			// Original keys gone
+			expect(await env.bucket.head('docs/')).toBeNull();
+			expect(await env.bucket.head('docs/a.txt')).toBeNull();
+			expect(await env.bucket.head('docs/b.txt')).toBeNull();
+
+			// Trash should have the two files (not the directory marker)
+			const list = await env.bucket.list({ prefix: '.trash/' });
+			const trashKeys = list.objects.map((o) => o.key);
+			expect(trashKeys.length).toBe(2);
+			expect(trashKeys.some((k) => k.endsWith('/docs/a.txt'))).toBe(true);
+			expect(trashKeys.some((k) => k.endsWith('/docs/b.txt'))).toBe(true);
+
+			// All share the same timestamp prefix
+			const prefixes = trashKeys.map((k) => k.split('/').slice(0, 2).join('/'));
+			expect(prefixes[0]).toBe(prefixes[1]);
+		});
+
+		it('DELETE collection preserves child metadata in trash', async () => {
+			await env.bucket.put('docs/', new Uint8Array(), {
+				customMetadata: { resourcetype: '<collection />' },
+			});
+			await env.bucket.put('docs/file.txt', 'hello', {
+				customMetadata: { tag: 'important' },
+			});
+
+			await SELF.fetch(
+				authedRequest('http://localhost/docs/', { method: 'DELETE' }),
+			);
+
+			const list = await env.bucket.list({ prefix: '.trash/' });
+			const trashObj = await env.bucket.head(list.objects[0].key);
+			expect(trashObj!.customMetadata?.trash_original_key).toBe('docs/file.txt');
+			expect(trashObj!.customMetadata?.tag).toBe('important');
+			expect(trashObj!.customMetadata?.schema_version).toBe('1');
+		});
+
+		it('DELETE / (root) still hard-deletes (no trash)', async () => {
+			await env.bucket.put('a.txt', 'a');
+			await env.bucket.put('b.txt', 'b');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(204);
+
+			const list = await env.bucket.list();
+			expect(list.objects.length).toBe(0);
+		});
+
+		it('DELETE non-existent file returns 404', async () => {
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/ghost.txt', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(404);
+
+			// No trash entries created
+			const list = await env.bucket.list({ prefix: '.trash/' });
+			expect(list.objects.length).toBe(0);
+		});
+	});
+
+	// ─── .trash/ listing exclusion ────────────────────────────────────
+
+	describe('.trash/ listing exclusion', () => {
+		it('GET directory listing excludes .trash/ objects', async () => {
+			await env.bucket.put('visible.txt', 'hi');
+			await env.bucket.put('.trash/2026-01-01T00:00:00.000Z-abcd/deleted.txt', 'trashed');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/', { method: 'GET' }),
+			);
+			const body = await response.text();
+			expect(body).toContain('visible.txt');
+			expect(body).not.toContain('.trash');
+			expect(body).not.toContain('deleted.txt');
+		});
+
+		it('PROPFIND at root excludes .trash/ objects', async () => {
+			await env.bucket.put('visible.txt', 'hi');
+			await env.bucket.put('.trash/2026-01-01T00:00:00.000Z-abcd/deleted.txt', 'trashed');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/', {
+					method: 'PROPFIND',
+					headers: { Depth: '1' },
+				}),
+			);
+			const body = await response.text();
+			expect(body).toContain('visible.txt');
+			expect(body).not.toContain('.trash');
+		});
+
+		it('PROPFIND infinity excludes .trash/ objects', async () => {
+			await env.bucket.put('visible.txt', 'hi');
+			await env.bucket.put('.trash/2026-01-01T00:00:00.000Z-abcd/deleted.txt', 'trashed');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/', {
+					method: 'PROPFIND',
+					headers: { Depth: 'infinity' },
+				}),
+			);
+			const body = await response.text();
+			expect(body).toContain('visible.txt');
+			expect(body).not.toContain('.trash');
+		});
+
+		it('files with similar names to .trash are NOT excluded', async () => {
+			await env.bucket.put('.trashcan', 'not excluded');
+			await env.bucket.put('.trash-notes', 'not excluded');
+
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/', { method: 'GET' }),
+			);
+			const body = await response.text();
+			expect(body).toContain('.trashcan');
+			expect(body).toContain('.trash-notes');
+		});
+
+		it('soft-deleted files do not appear in listings', async () => {
+			await env.bucket.put('keep.txt', 'keep');
+			await env.bucket.put('remove.txt', 'remove');
+
+			// Delete one file (soft-delete)
+			await SELF.fetch(
+				authedRequest('http://localhost/remove.txt', { method: 'DELETE' }),
+			);
+
+			// GET listing
+			const getResponse = await SELF.fetch(
+				authedRequest('http://localhost/', { method: 'GET' }),
+			);
+			const getBody = await getResponse.text();
+			expect(getBody).toContain('keep.txt');
+			expect(getBody).not.toContain('remove.txt');
+			expect(getBody).not.toContain('.trash');
+
+			// PROPFIND listing
+			const propfindResponse = await SELF.fetch(
+				authedRequest('http://localhost/', {
+					method: 'PROPFIND',
+					headers: { Depth: '1' },
+				}),
+			);
+			const propfindBody = await propfindResponse.text();
+			expect(propfindBody).toContain('keep.txt');
+			expect(propfindBody).not.toContain('remove.txt');
+			expect(propfindBody).not.toContain('.trash');
+		});
+	});
+
 	// ─── handle_get ───────────────────────────────────────────────────
 
 	describe('GET', () => {
