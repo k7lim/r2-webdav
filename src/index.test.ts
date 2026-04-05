@@ -53,9 +53,7 @@ describe('r2-webdav characterization tests', () => {
 
 	describe('MKCOL', () => {
 		it('creates a collection and returns 201', async () => {
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/docs/', { method: 'MKCOL' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/docs/', { method: 'MKCOL' }));
 			expect(response.status).toBe(201);
 
 			// Verify the trailing-slash key was created with collection metadata
@@ -70,16 +68,12 @@ describe('r2-webdav characterization tests', () => {
 				customMetadata: { resourcetype: '<collection />' },
 			});
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/docs/', { method: 'MKCOL' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/docs/', { method: 'MKCOL' }));
 			expect(response.status).toBe(405);
 		});
 
 		it('returns 409 when parent collection does not exist', async () => {
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/docs/sub/', { method: 'MKCOL' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/docs/sub/', { method: 'MKCOL' }));
 			expect(response.status).toBe(409);
 		});
 
@@ -89,9 +83,7 @@ describe('r2-webdav characterization tests', () => {
 				customMetadata: { resourcetype: '<collection />' },
 			});
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/docs/sub/', { method: 'MKCOL' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/docs/sub/', { method: 'MKCOL' }));
 			expect(response.status).toBe(201);
 		});
 
@@ -109,17 +101,13 @@ describe('r2-webdav characterization tests', () => {
 		it('deletes a file and returns 204', async () => {
 			await env.bucket.put('file.txt', 'hello');
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/file.txt', { method: 'DELETE' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/file.txt', { method: 'DELETE' }));
 			expect(response.status).toBe(204);
 			expect(await env.bucket.head('file.txt')).toBeNull();
 		});
 
 		it('returns 404 for non-existent resource', async () => {
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/nonexistent.txt', { method: 'DELETE' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/nonexistent.txt', { method: 'DELETE' }));
 			expect(response.status).toBe(404);
 		});
 
@@ -131,9 +119,7 @@ describe('r2-webdav characterization tests', () => {
 			await env.bucket.put('docs/a.txt', 'content a');
 			await env.bucket.put('docs/b.txt', 'content b');
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/docs/', { method: 'DELETE' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/docs/', { method: 'DELETE' }));
 			expect(response.status).toBe(204);
 
 			// Verify everything is gone
@@ -150,7 +136,7 @@ describe('r2-webdav characterization tests', () => {
 			});
 
 			const response = await SELF.fetch(
-				authedRequest('http://localhost/', { method: 'DELETE' }),
+				authedRequest('http://localhost/', { method: 'DELETE', headers: { 'X-Confirm-Delete-All': 'true' } }),
 			);
 			expect(response.status).toBe(204);
 
@@ -165,9 +151,7 @@ describe('r2-webdav characterization tests', () => {
 			});
 			await env.bucket.put('docs/a.txt', 'content');
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/docs', { method: 'DELETE' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/docs', { method: 'DELETE' }));
 			expect(response.status).toBe(204);
 
 			expect(await env.bucket.head('docs')).toBeNull();
@@ -181,37 +165,27 @@ describe('r2-webdav characterization tests', () => {
 		it('DELETE single file (exists) returns 204 and file is gone', async () => {
 			await env.bucket.put('target.txt', 'some content');
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/target.txt', { method: 'DELETE' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/target.txt', { method: 'DELETE' }));
 			expect(response.status).toBe(204);
 
 			// File no longer accessible via GET
-			const getResponse = await SELF.fetch(
-				authedRequest('http://localhost/target.txt', { method: 'GET' }),
-			);
+			const getResponse = await SELF.fetch(authedRequest('http://localhost/target.txt', { method: 'GET' }));
 			expect(getResponse.status).toBe(404);
 		});
 
 		it('DELETE single file (does not exist) returns 404', async () => {
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/no-such-file.txt', { method: 'DELETE' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/no-such-file.txt', { method: 'DELETE' }));
 			expect(response.status).toBe(404);
 		});
 
 		it('DELETE collection with children returns 204 and removes all', async () => {
 			// Create collection
-			await SELF.fetch(
-				authedRequest('http://localhost/folder/', { method: 'MKCOL' }),
-			);
+			await SELF.fetch(authedRequest('http://localhost/folder/', { method: 'MKCOL' }));
 			// Add children
 			await env.bucket.put('folder/child1.txt', 'c1');
 			await env.bucket.put('folder/child2.txt', 'c2');
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/folder/', { method: 'DELETE' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/folder/', { method: 'DELETE' }));
 			expect(response.status).toBe(204);
 
 			// Children gone
@@ -222,15 +196,11 @@ describe('r2-webdav characterization tests', () => {
 		});
 
 		it('DELETE empty collection returns 204 and marker is gone', async () => {
-			await SELF.fetch(
-				authedRequest('http://localhost/empty-dir/', { method: 'MKCOL' }),
-			);
+			await SELF.fetch(authedRequest('http://localhost/empty-dir/', { method: 'MKCOL' }));
 			// Verify marker exists
 			expect(await env.bucket.head('empty-dir/')).not.toBeNull();
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/empty-dir/', { method: 'DELETE' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/empty-dir/', { method: 'DELETE' }));
 			expect(response.status).toBe(204);
 			expect(await env.bucket.head('empty-dir/')).toBeNull();
 		});
@@ -244,7 +214,7 @@ describe('r2-webdav characterization tests', () => {
 			await env.bucket.put('sub/z.txt', 'z');
 
 			const response = await SELF.fetch(
-				authedRequest('http://localhost/', { method: 'DELETE' }),
+				authedRequest('http://localhost/', { method: 'DELETE', headers: { 'X-Confirm-Delete-All': 'true' } }),
 			);
 			expect(response.status).toBe(204);
 
@@ -255,14 +225,10 @@ describe('r2-webdav characterization tests', () => {
 		it('DELETE file with special characters in key returns 204', async () => {
 			await env.bucket.put('my file (1).txt', 'spaces and parens');
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/my%20file%20(1).txt', { method: 'DELETE' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/my%20file%20(1).txt', { method: 'DELETE' }));
 			expect(response.status).toBe(204);
 
-			const getResponse = await SELF.fetch(
-				authedRequest('http://localhost/my%20file%20(1).txt', { method: 'GET' }),
-			);
+			const getResponse = await SELF.fetch(authedRequest('http://localhost/my%20file%20(1).txt', { method: 'GET' }));
 			expect(getResponse.status).toBe(404);
 		});
 
@@ -272,9 +238,7 @@ describe('r2-webdav characterization tests', () => {
 				customMetadata: { author: 'tester', version: '3' },
 			});
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/annotated.txt', { method: 'DELETE' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/annotated.txt', { method: 'DELETE' }));
 			expect(response.status).toBe(204);
 
 			// Original key is gone
@@ -319,9 +283,7 @@ describe('r2-webdav characterization tests', () => {
 		it('DELETE file returns 204 and removes original key', async () => {
 			await env.bucket.put('file.txt', 'content');
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/file.txt', { method: 'DELETE' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/file.txt', { method: 'DELETE' }));
 			expect(response.status).toBe(204);
 			expect(await env.bucket.head('file.txt')).toBeNull();
 		});
@@ -333,9 +295,7 @@ describe('r2-webdav characterization tests', () => {
 			await env.bucket.put('docs/a.txt', 'a');
 			await env.bucket.put('docs/b.txt', 'b');
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/docs/', { method: 'DELETE' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/docs/', { method: 'DELETE' }));
 			expect(response.status).toBe(204);
 			expect(await env.bucket.head('docs/')).toBeNull();
 			expect(await env.bucket.head('docs/a.txt')).toBeNull();
@@ -347,7 +307,7 @@ describe('r2-webdav characterization tests', () => {
 			await env.bucket.put('b.txt', 'b');
 
 			const response = await SELF.fetch(
-				authedRequest('http://localhost/', { method: 'DELETE' }),
+				authedRequest('http://localhost/', { method: 'DELETE', headers: { 'X-Confirm-Delete-All': 'true' } }),
 			);
 			expect(response.status).toBe(204);
 
@@ -365,9 +325,7 @@ describe('r2-webdav characterization tests', () => {
 				customMetadata: { author: 'alice' },
 			});
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/report.pdf', { method: 'DELETE' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/report.pdf', { method: 'DELETE' }));
 			expect(response.status).toBe(204);
 
 			// Original key is gone
@@ -393,9 +351,7 @@ describe('r2-webdav characterization tests', () => {
 		it('DELETE file preserves content in trash', async () => {
 			await env.bucket.put('data.txt', 'important data');
 
-			await SELF.fetch(
-				authedRequest('http://localhost/data.txt', { method: 'DELETE' }),
-			);
+			await SELF.fetch(authedRequest('http://localhost/data.txt', { method: 'DELETE' }));
 
 			const list = await env.bucket.list({ prefix: '.trash/' });
 			const trashObj = await env.bucket.get(list.objects[0].key);
@@ -409,9 +365,7 @@ describe('r2-webdav characterization tests', () => {
 			await env.bucket.put('docs/a.txt', 'content a');
 			await env.bucket.put('docs/b.txt', 'content b');
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/docs/', { method: 'DELETE' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/docs/', { method: 'DELETE' }));
 			expect(response.status).toBe(204);
 
 			// Original keys gone
@@ -439,9 +393,7 @@ describe('r2-webdav characterization tests', () => {
 				customMetadata: { tag: 'important' },
 			});
 
-			await SELF.fetch(
-				authedRequest('http://localhost/docs/', { method: 'DELETE' }),
-			);
+			await SELF.fetch(authedRequest('http://localhost/docs/', { method: 'DELETE' }));
 
 			const list = await env.bucket.list({ prefix: '.trash/' });
 			const trashObj = await env.bucket.head(list.objects[0].key);
@@ -460,9 +412,7 @@ describe('r2-webdav characterization tests', () => {
 			});
 			await env.bucket.put('docs/file.txt', 'content');
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/docs/', { method: 'DELETE' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/docs/', { method: 'DELETE' }));
 			expect(response.status).toBe(204);
 
 			// Both markers gone
@@ -481,9 +431,7 @@ describe('r2-webdav characterization tests', () => {
 				customMetadata: { resourcetype: '<collection />' },
 			});
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/empty/', { method: 'DELETE' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/empty/', { method: 'DELETE' }));
 			expect(response.status).toBe(204);
 
 			expect(await env.bucket.head('empty/')).toBeNull();
@@ -503,9 +451,7 @@ describe('r2-webdav characterization tests', () => {
 			await env.bucket.put('parent/top.txt', 'top');
 			await env.bucket.put('parent/child/deep.txt', 'deep');
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/parent/', { method: 'DELETE' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/parent/', { method: 'DELETE' }));
 			expect(response.status).toBe(204);
 
 			// All originals gone
@@ -531,7 +477,7 @@ describe('r2-webdav characterization tests', () => {
 			await env.bucket.put('b.txt', 'b');
 
 			const response = await SELF.fetch(
-				authedRequest('http://localhost/', { method: 'DELETE' }),
+				authedRequest('http://localhost/', { method: 'DELETE', headers: { 'X-Confirm-Delete-All': 'true' } }),
 			);
 			expect(response.status).toBe(204);
 
@@ -557,7 +503,7 @@ describe('r2-webdav characterization tests', () => {
 
 			// 4. DELETE / (root) — hard-delete everything
 			const response = await SELF.fetch(
-				authedRequest('http://localhost/', { method: 'DELETE' }),
+				authedRequest('http://localhost/', { method: 'DELETE', headers: { 'X-Confirm-Delete-All': 'true' } }),
 			);
 
 			// 5. Verify response is 204
@@ -569,9 +515,7 @@ describe('r2-webdav characterization tests', () => {
 		});
 
 		it('DELETE non-existent file returns 404', async () => {
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/ghost.txt', { method: 'DELETE' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/ghost.txt', { method: 'DELETE' }));
 			expect(response.status).toBe(404);
 
 			// No trash entries created
@@ -584,17 +528,13 @@ describe('r2-webdav characterization tests', () => {
 
 	describe('reserved-prefix enforcement', () => {
 		it('PUT to .trash/evil returns 403', async () => {
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/.trash/evil', { method: 'PUT', body: 'data' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/.trash/evil', { method: 'PUT', body: 'data' }));
 			expect(response.status).toBe(403);
 			expect(await response.text()).toContain('Reserved prefix');
 		});
 
 		it('MKCOL .trash/evil/ returns 403', async () => {
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/.trash/evil/', { method: 'MKCOL' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/.trash/evil/', { method: 'MKCOL' }));
 			expect(response.status).toBe(403);
 			expect(await response.text()).toContain('Reserved prefix');
 		});
@@ -618,9 +558,7 @@ describe('r2-webdav characterization tests', () => {
 			await env.bucket.put('/', new Uint8Array(), {
 				customMetadata: { resourcetype: '<collection />' },
 			});
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/.trashcan', { method: 'PUT', body: 'data' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/.trashcan', { method: 'PUT', body: 'data' }));
 			expect(response.status).not.toBe(403);
 		});
 
@@ -643,9 +581,7 @@ describe('r2-webdav characterization tests', () => {
 			await env.bucket.put('visible.txt', 'hi');
 			await env.bucket.put('.trash/2026-01-01T00:00:00.000Z-abcd/deleted.txt', 'trashed');
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/', { method: 'GET' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/', { method: 'GET' }));
 			const body = await response.text();
 			expect(body).toContain('visible.txt');
 			expect(body).not.toContain('.trash');
@@ -686,9 +622,7 @@ describe('r2-webdav characterization tests', () => {
 			await env.bucket.put('.trashcan', 'not excluded');
 			await env.bucket.put('.trash-notes', 'not excluded');
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/', { method: 'GET' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/', { method: 'GET' }));
 			const body = await response.text();
 			expect(body).toContain('.trashcan');
 			expect(body).toContain('.trash-notes');
@@ -699,14 +633,10 @@ describe('r2-webdav characterization tests', () => {
 			await env.bucket.put('remove.txt', 'remove');
 
 			// Delete one file (soft-delete)
-			await SELF.fetch(
-				authedRequest('http://localhost/remove.txt', { method: 'DELETE' }),
-			);
+			await SELF.fetch(authedRequest('http://localhost/remove.txt', { method: 'DELETE' }));
 
 			// GET listing
-			const getResponse = await SELF.fetch(
-				authedRequest('http://localhost/', { method: 'GET' }),
-			);
+			const getResponse = await SELF.fetch(authedRequest('http://localhost/', { method: 'GET' }));
 			const getBody = await getResponse.text();
 			expect(getBody).toContain('keep.txt');
 			expect(getBody).not.toContain('remove.txt');
@@ -734,9 +664,7 @@ describe('r2-webdav characterization tests', () => {
 				httpMetadata: { contentType: 'text/plain' },
 			});
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/file.txt', { method: 'GET' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/file.txt', { method: 'GET' }));
 			// Worker returns 200 for non-range requests, but may return 206
 			// if R2 interprets request headers as a range request
 			expect([200, 206]).toContain(response.status);
@@ -745,9 +673,7 @@ describe('r2-webdav characterization tests', () => {
 		});
 
 		it('returns 404 for non-existent file', async () => {
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/nonexistent.txt', { method: 'GET' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/nonexistent.txt', { method: 'GET' }));
 			expect(response.status).toBe(404);
 		});
 
@@ -758,9 +684,7 @@ describe('r2-webdav characterization tests', () => {
 			await env.bucket.put('docs/file1.txt', 'content1');
 			await env.bucket.put('docs/file2.txt', 'content2');
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/docs/', { method: 'GET' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/docs/', { method: 'GET' }));
 			expect(response.status).toBe(200);
 			expect(response.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
 
@@ -774,18 +698,14 @@ describe('r2-webdav characterization tests', () => {
 			// Put a regular file at 'docs' (no collection metadata)
 			await env.bucket.put('docs', 'just a file');
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/docs/', { method: 'GET' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/docs/', { method: 'GET' }));
 			expect(response.status).toBe(404);
 		});
 
 		it('GET / returns root listing (always treated as collection)', async () => {
 			await env.bucket.put('root-file.txt', 'data');
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/', { method: 'GET' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/', { method: 'GET' }));
 			expect(response.status).toBe(200);
 			const html = await response.text();
 			expect(html).toContain('root-file.txt');
@@ -798,9 +718,7 @@ describe('r2-webdav characterization tests', () => {
 			});
 
 			// Without trailing slash: treats as file GET, finds nothing at 'docs' key -> 404
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/docs', { method: 'GET' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/docs', { method: 'GET' }));
 			expect(response.status).toBe(404);
 		});
 	});
@@ -982,9 +900,7 @@ describe('r2-webdav characterization tests', () => {
 
 	describe('hasCollectionResource (via MKCOL/PUT parent checks)', () => {
 		it('root is always a collection (MKCOL at top-level succeeds)', async () => {
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/top/', { method: 'MKCOL' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/top/', { method: 'MKCOL' }));
 			expect(response.status).toBe(201);
 		});
 
@@ -992,9 +908,7 @@ describe('r2-webdav characterization tests', () => {
 			// Create parent using trailing-slash key with no collection metadata
 			await env.bucket.put('parent/', new Uint8Array());
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/parent/child/', { method: 'MKCOL' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/parent/child/', { method: 'MKCOL' }));
 			expect(response.status).toBe(201);
 		});
 
@@ -1005,9 +919,7 @@ describe('r2-webdav characterization tests', () => {
 				customMetadata: { resourcetype: '<collection />' },
 			});
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/both/child/', { method: 'MKCOL' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/both/child/', { method: 'MKCOL' }));
 			expect(response.status).toBe(201);
 		});
 
@@ -1017,9 +929,7 @@ describe('r2-webdav characterization tests', () => {
 				customMetadata: { resourcetype: '<collection />' },
 			});
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/legacy/child/', { method: 'MKCOL' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/legacy/child/', { method: 'MKCOL' }));
 			expect(response.status).toBe(201);
 		});
 
@@ -1097,9 +1007,7 @@ describe('r2-webdav characterization tests', () => {
 
 	describe('decodeResourcePath (trailing slash stripping)', () => {
 		it('MKCOL /docs/ stores key as docs/ (trailing slash added by handler)', async () => {
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/docs/', { method: 'MKCOL' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/docs/', { method: 'MKCOL' }));
 			expect(response.status).toBe(201);
 
 			// resource_path is "docs" (stripped), handler puts at "docs/"
@@ -1160,59 +1068,45 @@ describe('r2-webdav characterization tests', () => {
 	describe('validateResourcePath', () => {
 		it('rejects paths with control characters', async () => {
 			// %00 decodes to null byte via decodeResourcePath
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/foo%00bar', { method: 'HEAD' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/foo%00bar', { method: 'HEAD' }));
 			expect(response.status).toBe(400);
 		});
 
 		it('URL parser normalizes .. traversal before it reaches the handler', async () => {
 			// %2e%2e is resolved by the URL constructor, so .. never reaches validateResourcePath.
 			// This is defense-in-depth: the validator catches .. if URL parsing is ever bypassed.
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/foo/%2e%2e/etc/passwd', { method: 'HEAD' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/foo/%2e%2e/etc/passwd', { method: 'HEAD' }));
 			// URL normalizes to /etc/passwd, which is just a 404 (not 400)
 			expect(response.status).toBe(404);
 		});
 
 		it('URL parser normalizes . segments before they reach the handler', async () => {
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/foo/%2e/bar', { method: 'HEAD' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/foo/%2e/bar', { method: 'HEAD' }));
 			// URL normalizes to /foo/bar, which is just a 404 (not 400)
 			expect(response.status).toBe(404);
 		});
 
 		it('rejects paths with double-encoded percent sequences', async () => {
 			// %252F -> decodeURIComponent -> %2F -> validateResourcePath rejects
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/foo%252Fbar', { method: 'HEAD' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/foo%252Fbar', { method: 'HEAD' }));
 			expect(response.status).toBe(400);
 		});
 
 		it('rejects paths with encoded query character', async () => {
 			// %3F -> decodeURIComponent -> ? -> validateResourcePath rejects
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/foo%3Fbar', { method: 'HEAD' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/foo%3Fbar', { method: 'HEAD' }));
 			expect(response.status).toBe(400);
 		});
 
 		it('rejects paths with encoded fragment character', async () => {
 			// %23 -> decodeURIComponent -> # -> validateResourcePath rejects
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/foo%23bar', { method: 'HEAD' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/foo%23bar', { method: 'HEAD' }));
 			expect(response.status).toBe(400);
 		});
 
 		it('allows clean paths through', async () => {
 			// A clean path should not trigger 400 (404 is fine - file doesn't exist)
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/valid-file.txt', { method: 'HEAD' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/valid-file.txt', { method: 'HEAD' }));
 			expect(response.status).not.toBe(400);
 		});
 
@@ -1234,9 +1128,7 @@ describe('r2-webdav characterization tests', () => {
 			await env.bucket.put('visible.txt', 'hi');
 			await env.bucket.put('.versions/2026-01-01T00:00:00.000Z/visible.txt', 'old version');
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/', { method: 'GET' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/', { method: 'GET' }));
 			const body = await response.text();
 			expect(body).toContain('visible.txt');
 			expect(body).not.toContain('.versions');
@@ -1246,9 +1138,7 @@ describe('r2-webdav characterization tests', () => {
 			await env.bucket.put('visible.txt', 'hi');
 			await env.bucket.put('.operations/pending/op-001.json', '{"op":"move"}');
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/', { method: 'GET' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/', { method: 'GET' }));
 			const body = await response.text();
 			expect(body).toContain('visible.txt');
 			expect(body).not.toContain('.operations');
@@ -1374,9 +1264,7 @@ describe('r2-webdav characterization tests', () => {
 			expect(xml).toContain('normal.txt');
 
 			// GET directory listing
-			const getResponse = await SELF.fetch(
-				authedRequest('http://localhost/', { method: 'GET' }),
-			);
+			const getResponse = await SELF.fetch(authedRequest('http://localhost/', { method: 'GET' }));
 			expect(getResponse.status).toBe(200);
 			const html = await getResponse.text();
 			expect(html).toContain('.hidden');
@@ -1392,9 +1280,7 @@ describe('r2-webdav characterization tests', () => {
 			});
 			await env.bucket.put('folder/nested.txt', 'nested');
 
-			const response = await SELF.fetch(
-				authedRequest('http://localhost/', { method: 'GET' }),
-			);
+			const response = await SELF.fetch(authedRequest('http://localhost/', { method: 'GET' }));
 			expect(response.status).toBe(200);
 			expect(response.headers.get('Content-Type')).toBe('text/html; charset=utf-8');
 

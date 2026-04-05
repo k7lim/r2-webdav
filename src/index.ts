@@ -163,7 +163,7 @@ function validateResourcePath(path: string): string {
 	}
 	// Reject path traversal
 	const segments = path.split('/');
-	if (segments.some(s => s === '..' || s === '.')) {
+	if (segments.some((s) => s === '..' || s === '.')) {
 		throw new Error('Resource path contains traversal sequences');
 	}
 	// Reject pre-encoded sequences (encoding happens at HTTP layer)
@@ -179,8 +179,7 @@ function validateResourcePath(path: string): string {
 
 function isCollectionObject(object: R2Object | null): boolean {
 	if (object === null) return false;
-	return object.customMetadata?.resourcetype === '<collection />'
-		|| object.key.endsWith('/');
+	return object.customMetadata?.resourcetype === '<collection />' || object.key.endsWith('/');
 }
 
 async function hasCollectionResource(bucket: R2Bucket, resourcePath: string): Promise<boolean> {
@@ -616,6 +615,10 @@ function fromR2Object(object: R2Object | null | undefined): DavProperties {
 
 	let isCollection = isCollectionObject(object);
 	let lockDetails = getLockDetails(object.customMetadata);
+	// Prefer the modtime stored by PROPPATCH (e.g. from rclone bisync) over the
+	// R2 upload timestamp so that clients can round-trip modification times.
+	let storedModtime = getDeadProperty(object.customMetadata, DAV_NAMESPACE, 'getlastmodified');
+	let lastModified = storedModtime?.valueXml ?? object.uploaded.toUTCString();
 	return {
 		creationdate: object.uploaded.toUTCString(),
 		displayname: object.httpMetadata?.contentDisposition,
@@ -623,8 +626,8 @@ function fromR2Object(object: R2Object | null | undefined): DavProperties {
 		getcontentlength: object.size.toString(),
 		getcontenttype: object.httpMetadata?.contentType,
 		getetag: object.etag,
-		getlastmodified: object.uploaded.toUTCString(),
-		resourcetype: (object.customMetadata?.resourcetype ?? (object.key.endsWith('/') ? '<collection />' : '')),
+		getlastmodified: lastModified,
+		resourcetype: object.customMetadata?.resourcetype ?? (object.key.endsWith('/') ? '<collection />' : ''),
 		supportedlock: getSupportedLock(),
 		lockdiscovery:
 			lockDetails.length === 0
@@ -773,7 +776,7 @@ async function handle_get(request: Request, bucket: R2Bucket): Promise<Response>
 			if (object.key === resource_path || object.key === resource_path + '/') {
 				continue;
 			}
-			if (RESERVED_PREFIXES.some(p => object.key.startsWith(p))) continue;
+			if (RESERVED_PREFIXES.some((p) => object.key.startsWith(p))) continue;
 			let href = getResourceHref(object.key, isCollectionObject(object));
 			page += `<a href="${escapeXml(href)}">${escapeXml(
 				object.httpMetadata?.contentDisposition ?? object.key.slice(prefix.length),
@@ -860,7 +863,7 @@ function calcContentRange(object: R2ObjectBody) {
 	return { rangeOffset, rangeEnd };
 }
 
-const RESERVED_PREFIXES = ['.trash/', '.versions/', '.operations/'];
+const RESERVED_PREFIXES = ['.trash/', '.versions/', '.operations/', '.r2-explorer/'];
 
 async function handle_put(request: Request, bucket: R2Bucket): Promise<Response> {
 	if (request.url.endsWith('/')) {
@@ -868,8 +871,11 @@ async function handle_put(request: Request, bucket: R2Bucket): Promise<Response>
 	}
 
 	let resource_path = make_resource_path(request);
-	if (RESERVED_PREFIXES.some(prefix => resource_path.startsWith(prefix))) {
-		return new Response('Reserved prefix: keys starting with .trash/, .versions/, .operations/ cannot be created directly.', { status: 403 });
+	if (RESERVED_PREFIXES.some((prefix) => resource_path.startsWith(prefix))) {
+		return new Response(
+			'Reserved prefix: keys starting with .trash/, .versions/, .operations/, .r2-explorer/ cannot be created directly.',
+			{ status: 403 },
+		);
 	}
 	let lockResponse = await assertLockPermission(request, bucket, resource_path);
 	if (lockResponse !== null) {
@@ -905,6 +911,12 @@ async function handle_delete(request: Request, bucket: R2Bucket): Promise<Respon
 	}
 
 	if (resource_path === '') {
+		if (request.headers.get('X-Confirm-Delete-All') !== 'true') {
+			return new Response('Deleting all bucket contents requires the X-Confirm-Delete-All: true header.', {
+				status: 403,
+			});
+		}
+
 		let r2_objects,
 			cursor: string | undefined = undefined;
 		do {
@@ -1006,8 +1018,11 @@ async function handle_mkcol(request: Request, bucket: R2Bucket): Promise<Respons
 	}
 
 	let resource_path = make_resource_path(request);
-	if (RESERVED_PREFIXES.some(prefix => resource_path.startsWith(prefix))) {
-		return new Response('Reserved prefix: keys starting with .trash/, .versions/, .operations/ cannot be created directly.', { status: 403 });
+	if (RESERVED_PREFIXES.some((prefix) => resource_path.startsWith(prefix))) {
+		return new Response(
+			'Reserved prefix: keys starting with .trash/, .versions/, .operations/, .r2-explorer/ cannot be created directly.',
+			{ status: 403 },
+		);
 	}
 	let lockResponse = await assertLockPermission(request, bucket, resource_path);
 	if (lockResponse !== null) {
@@ -1034,8 +1049,7 @@ async function handle_mkcol(request: Request, bucket: R2Bucket): Promise<Respons
 }
 
 function generate_propfind_response(object: R2Object | null, propfindRequest: PropfindRequest): string {
-	let href =
-		object === null ? '/' : getResourceHref(object.key, isCollectionObject(object));
+	let href = object === null ? '/' : getResourceHref(object.key, isCollectionObject(object));
 	let deadProperties = getDeadProperties(object?.customMetadata);
 	let liveProperties = Object.entries(fromR2Object(object)).flatMap(([key, value]) =>
 		value === undefined ? [] : [renderDavProperty(key, value)],
@@ -1115,7 +1129,7 @@ async function handle_propfind(request: Request, bucket: R2Bucket): Promise<Resp
 					let prefix = resource_path === '' ? resource_path : resource_path + '/';
 					for await (let object of listAll(bucket, prefix)) {
 						if (object.key === resource_path || object.key === resource_path + '/') continue;
-						if (RESERVED_PREFIXES.some(p => object.key.startsWith(p))) continue;
+						if (RESERVED_PREFIXES.some((p) => object.key.startsWith(p))) continue;
 						page += generate_propfind_response(object, propfindRequest);
 					}
 				}
@@ -1125,7 +1139,7 @@ async function handle_propfind(request: Request, bucket: R2Bucket): Promise<Resp
 					let prefix = resource_path === '' ? resource_path : resource_path + '/';
 					for await (let object of listAll(bucket, prefix, true)) {
 						if (object.key === resource_path || object.key === resource_path + '/') continue;
-						if (RESERVED_PREFIXES.some(p => object.key.startsWith(p))) continue;
+						if (RESERVED_PREFIXES.some((p) => object.key.startsWith(p))) continue;
 						page += generate_propfind_response(object, propfindRequest);
 					}
 				}
@@ -1654,59 +1668,59 @@ const SUPPORT_METHODS = [
 
 async function dispatch_handler(request: Request, bucket: R2Bucket): Promise<Response> {
 	try {
-	switch (request.method) {
-		case 'OPTIONS': {
-			return new Response(null, {
-				status: 204,
-				headers: {
-					Allow: SUPPORT_METHODS.join(', '),
-					DAV: DAV_CLASS,
-				},
-			});
+		switch (request.method) {
+			case 'OPTIONS': {
+				return new Response(null, {
+					status: 204,
+					headers: {
+						Allow: SUPPORT_METHODS.join(', '),
+						DAV: DAV_CLASS,
+					},
+				});
+			}
+			case 'HEAD': {
+				return await handle_head(request, bucket);
+			}
+			case 'GET': {
+				return await handle_get(request, bucket);
+			}
+			case 'PUT': {
+				return await handle_put(request, bucket);
+			}
+			case 'DELETE': {
+				return await handle_delete(request, bucket);
+			}
+			case 'MKCOL': {
+				return await handle_mkcol(request, bucket);
+			}
+			case 'PROPFIND': {
+				return await handle_propfind(request, bucket);
+			}
+			case 'PROPPATCH': {
+				return await handle_proppatch(request, bucket);
+			}
+			case 'COPY': {
+				return await handle_copy(request, bucket);
+			}
+			case 'MOVE': {
+				return await handle_move(request, bucket);
+			}
+			case 'LOCK': {
+				return await handle_lock(request, bucket);
+			}
+			case 'UNLOCK': {
+				return await handle_unlock(request, bucket);
+			}
+			default: {
+				return new Response('Method Not Allowed', {
+					status: 405,
+					headers: {
+						Allow: SUPPORT_METHODS.join(', '),
+						DAV: DAV_CLASS,
+					},
+				});
+			}
 		}
-		case 'HEAD': {
-			return await handle_head(request, bucket);
-		}
-		case 'GET': {
-			return await handle_get(request, bucket);
-		}
-		case 'PUT': {
-			return await handle_put(request, bucket);
-		}
-		case 'DELETE': {
-			return await handle_delete(request, bucket);
-		}
-		case 'MKCOL': {
-			return await handle_mkcol(request, bucket);
-		}
-		case 'PROPFIND': {
-			return await handle_propfind(request, bucket);
-		}
-		case 'PROPPATCH': {
-			return await handle_proppatch(request, bucket);
-		}
-		case 'COPY': {
-			return await handle_copy(request, bucket);
-		}
-		case 'MOVE': {
-			return await handle_move(request, bucket);
-		}
-		case 'LOCK': {
-			return await handle_lock(request, bucket);
-		}
-		case 'UNLOCK': {
-			return await handle_unlock(request, bucket);
-		}
-		default: {
-			return new Response('Method Not Allowed', {
-				status: 405,
-				headers: {
-					Allow: SUPPORT_METHODS.join(', '),
-					DAV: DAV_CLASS,
-				},
-			});
-		}
-	}
 	} catch (error) {
 		if (error instanceof Error && error.message.startsWith('Resource path contains')) {
 			return new Response('Bad Request', { status: 400 });
