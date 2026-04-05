@@ -17,6 +17,7 @@ export interface Env {
 	// Variables defined in the "Environment Variables" section of the Wrangler CLI or dashboard
 	USERNAME: string;
 	PASSWORD: string;
+	ALLOWED_ORIGINS?: string;
 }
 
 async function* listAll(bucket: R2Bucket, prefix: string, isRecursive: boolean = false) {
@@ -1756,8 +1757,14 @@ export default {
 
 		let response: Response = await dispatch_handler(request, bucket);
 
-		// Set CORS headers
-		response.headers.set('Access-Control-Allow-Origin', request.headers.get('Origin') ?? '*');
+		// Set CORS headers — only allow configured origins instead of reflecting arbitrary Origin
+		const requestOrigin = request.headers.get('Origin');
+		const allowedOrigins = env.ALLOWED_ORIGINS
+			? env.ALLOWED_ORIGINS.split(',').map((o) => o.trim())
+			: [];
+		const corsOrigin =
+			requestOrigin && allowedOrigins.includes(requestOrigin) ? requestOrigin : 'null';
+		response.headers.set('Access-Control-Allow-Origin', corsOrigin);
 		response.headers.set('Access-Control-Allow-Methods', SUPPORT_METHODS.join(', '));
 		response.headers.set(
 			'Access-Control-Allow-Headers',
