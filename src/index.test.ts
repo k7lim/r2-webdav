@@ -603,7 +603,7 @@ describe('r2-webdav characterization tests', () => {
 			expect(body).not.toContain('.trash');
 		});
 
-		it('PROPFIND infinity excludes .trash/ objects', async () => {
+		it('PROPFIND infinity is rejected (VULN-39)', async () => {
 			await env.bucket.put('visible.txt', 'hi');
 			await env.bucket.put('.trash/2026-01-01T00:00:00.000Z-abcd/deleted.txt', 'trashed');
 
@@ -613,9 +613,9 @@ describe('r2-webdav characterization tests', () => {
 					headers: { Depth: 'infinity' },
 				}),
 			);
+			expect(response.status).toBe(403);
 			const body = await response.text();
-			expect(body).toContain('visible.txt');
-			expect(body).not.toContain('.trash');
+			expect(body).toContain('infinity is not supported');
 		});
 
 		it('files with similar names to .trash are NOT excluded', async () => {
@@ -1161,7 +1161,7 @@ describe('r2-webdav characterization tests', () => {
 			expect(body).not.toContain('.operations');
 		});
 
-		it('PROPFIND infinity excludes .versions/ and .operations/ objects', async () => {
+		it('PROPFIND infinity is rejected for .versions/.operations (VULN-39)', async () => {
 			await env.bucket.put('visible.txt', 'hi');
 			await env.bucket.put('.versions/2026-01-01T00:00:00.000Z/visible.txt', 'old version');
 			await env.bucket.put('.operations/pending/op-001.json', '{"op":"move"}');
@@ -1172,10 +1172,9 @@ describe('r2-webdav characterization tests', () => {
 					headers: { Depth: 'infinity' },
 				}),
 			);
+			expect(response.status).toBe(403);
 			const body = await response.text();
-			expect(body).toContain('visible.txt');
-			expect(body).not.toContain('.versions');
-			expect(body).not.toContain('.operations');
+			expect(body).toContain('infinity is not supported');
 		});
 	});
 

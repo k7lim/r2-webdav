@@ -866,9 +866,32 @@ function calcContentRange(object: R2ObjectBody) {
 
 const RESERVED_PREFIXES = ['.trash/', '.versions/', '.operations/', '.r2-explorer/'];
 
+// Maximum allowed XML body size (64KB) to mitigate XXE/XML bomb attacks (VULN-34)
+const MAX_XML_BODY_SIZE = 64 * 1024;
+
+async function readLimitedBody(request: Request, maxBytes: number): Promise<string | null> {
+	const contentLength = request.headers.get('Content-Length');
+	if (contentLength !== null && parseInt(contentLength, 10) > maxBytes) {
+		return null;
+	}
+	const body = await request.text();
+	if (body.length > maxBytes) {
+		return null;
+	}
+	return body;
+}
+
+// Maximum upload size (100MB) to prevent storage cost DoS (VULN-30)
+const MAX_UPLOAD_SIZE = 100 * 1024 * 1024;
+
 async function handle_put(request: Request, bucket: R2Bucket): Promise<Response> {
 	if (request.url.endsWith('/')) {
 		return new Response('Method Not Allowed', { status: 405 });
+	}
+
+	const contentLength = request.headers.get('Content-Length');
+	if (contentLength !== null && parseInt(contentLength, 10) > MAX_UPLOAD_SIZE) {
+		return new Response('Upload exceeds maximum allowed size (100MB)', { status: 413 });
 	}
 
 	let resource_path = make_resource_path(request);
@@ -1099,7 +1122,11 @@ function generate_propfind_response(object: R2Object | null, propfindRequest: Pr
 
 async function handle_propfind(request: Request, bucket: R2Bucket): Promise<Response> {
 	let resource_path = make_resource_path(request);
-	let propfindRequest = parsePropfindRequest(await request.text());
+	const xmlBody = await readLimitedBody(request, MAX_XML_BODY_SIZE);
+	if (xmlBody === null) {
+		return new Response('Request body too large', { status: 413 });
+	}
+	let propfindRequest = parsePropfindRequest(xmlBody);
 	if (propfindRequest === null) {
 		return new Response('Bad Request', { status: 400 });
 	}
@@ -1121,7 +1148,8 @@ async function handle_propfind(request: Request, bucket: R2Bucket): Promise<Resp
 	}
 
 	if (is_collection) {
-		let depth = request.headers.get('Depth') ?? 'infinity';
+		// Default to Depth:1 instead of infinity to prevent DoS (VULN-39)
+		let depth = request.headers.get('Depth') ?? '1';
 		switch (depth) {
 			case '0':
 				break;
@@ -1136,15 +1164,8 @@ async function handle_propfind(request: Request, bucket: R2Bucket): Promise<Resp
 				}
 				break;
 			case 'infinity':
-				{
-					let prefix = resource_path === '' ? resource_path : resource_path + '/';
-					for await (let object of listAll(bucket, prefix, true)) {
-						if (object.key === resource_path || object.key === resource_path + '/') continue;
-						if (RESERVED_PREFIXES.some((p) => object.key.startsWith(p))) continue;
-						page += generate_propfind_response(object, propfindRequest);
-					}
-				}
-				break;
+				// Reject Depth:infinity to prevent full recursive bucket listing (VULN-39)
+				return new Response('Depth: infinity is not supported', { status: 403 });
 			default: {
 				return new Response('Bad Request', { status: 400 });
 			}
@@ -1173,7 +1194,10 @@ async function handle_proppatch(request: Request, bucket: R2Bucket): Promise<Res
 		return new Response('Not Found', { status: 404 });
 	}
 
-	const body = await request.text();
+	const body = await readLimitedBody(request, MAX_XML_BODY_SIZE);
+	if (body === null) {
+		return new Response('Request body too large', { status: 413 });
+	}
 	let parsedRequest = parseProppatchRequest(body);
 	if (parsedRequest === null) {
 		return new Response('Bad Request', { status: 400 });
@@ -1503,7 +1527,11 @@ async function handle_lock(request: Request, bucket: R2Bucket): Promise<Response
 		return new Response('Bad Request', { status: 400 });
 	}
 	let { timeout, expiresAt } = parseTimeout(request.headers.get('Timeout'));
-	let body = await request.text();
+	const bodyOrNull = await readLimitedBody(request, MAX_XML_BODY_SIZE);
+	if (bodyOrNull === null) {
+		return new Response('Request body too large', { status: 413 });
+	}
+	let body = bodyOrNull;
 	// Per WebDAV, an empty LOCK request body indicates a lock refresh operation.
 	let requestedScope: LockDetails['scope'] = /<shared\b/i.test(body) ? 'shared' : 'exclusive';
 	let requestLockTokens = getRequestLockTokens(request);
@@ -1747,6 +1775,17 @@ export default {
 			request.method !== 'OPTIONS' &&
 			!is_authorized(request.headers.get('Authorization') ?? '', env.USERNAME, env.PASSWORD)
 		) {
+			// Audit log auth failure (VULN-38)
+			console.log(
+				JSON.stringify({
+					audit: true,
+					event: 'auth_failure',
+					timestamp: new Date().toISOString(),
+					ip: request.headers.get('cf-connecting-ip') || 'unknown',
+					method: request.method,
+					path: new URL(request.url).pathname,
+				}),
+			);
 			return new Response('Unauthorized', {
 				status: 401,
 				headers: {
@@ -1796,6 +1835,16 @@ export default {
 		);
 		response.headers.set('Access-Control-Allow-Credentials', 'false');
 		response.headers.set('Access-Control-Max-Age', '86400');
+
+		// Defense-in-depth security headers
+		response.headers.set(
+			'Content-Security-Policy',
+			"default-src 'none'; frame-ancestors 'none'",
+		);
+		response.headers.set('X-Frame-Options', 'DENY');
+		response.headers.set('X-Content-Type-Options', 'nosniff');
+		response.headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+		response.headers.set('Cache-Control', 'no-store');
 
 		return response;
 	},
