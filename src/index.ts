@@ -1183,6 +1183,12 @@ async function handle_propfind(request: Request, bucket: R2Bucket): Promise<Resp
 
 async function handle_proppatch(request: Request, bucket: R2Bucket): Promise<Response> {
 	const resource_path = make_resource_path(request);
+	if (RESERVED_PREFIXES.some((prefix) => resource_path.startsWith(prefix))) {
+		return new Response(
+			'Reserved prefix: keys starting with .trash/, .versions/, .operations/, .r2-explorer/ cannot be created directly.',
+			{ status: 403 },
+		);
+	}
 	let lockResponse = await assertLockPermission(request, bucket, resource_path);
 	if (lockResponse !== null) {
 		return lockResponse;
@@ -1534,6 +1540,12 @@ async function handle_move(request: Request, bucket: R2Bucket): Promise<Response
 
 async function handle_lock(request: Request, bucket: R2Bucket): Promise<Response> {
 	let resource_path = make_resource_path(request);
+	if (RESERVED_PREFIXES.some((prefix) => resource_path.startsWith(prefix))) {
+		return new Response(
+			'Reserved prefix: keys starting with .trash/, .versions/, .operations/, .r2-explorer/ cannot be created directly.',
+			{ status: 403 },
+		);
+	}
 	let depthHeader = request.headers.get('Depth');
 	if (depthHeader !== null && !VALID_LOCK_DEPTHS.includes(depthHeader as (typeof VALID_LOCK_DEPTHS)[number])) {
 		return new Response('Bad Request', { status: 400 });
@@ -1655,6 +1667,12 @@ async function handle_lock(request: Request, bucket: R2Bucket): Promise<Response
 
 async function handle_unlock(request: Request, bucket: R2Bucket): Promise<Response> {
 	let resource_path = make_resource_path(request);
+	if (RESERVED_PREFIXES.some((prefix) => resource_path.startsWith(prefix))) {
+		return new Response(
+			'Reserved prefix: keys starting with .trash/, .versions/, .operations/, .r2-explorer/ cannot be created directly.',
+			{ status: 403 },
+		);
+	}
 	let resource = await resolveResource(bucket, resource_path);
 	if (resource === null) {
 		return new Response('Not Found', { status: 404 });
