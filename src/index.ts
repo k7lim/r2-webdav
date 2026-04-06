@@ -791,6 +791,12 @@ async function handle_get(request: Request, bucket: R2Bucket): Promise<Response>
 			headers: { 'Content-Type': 'text/html; charset=utf-8' },
 		});
 	} else {
+		if (RESERVED_PREFIXES.some((prefix) => resource_path.startsWith(prefix))) {
+			return new Response(
+				'Reserved prefix: keys starting with .trash/, .versions/, .operations/, .r2-explorer/ cannot be read directly.',
+				{ status: 403 },
+			);
+		}
 		let object = await bucket.get(resource_path, {
 			onlyIf: request.headers,
 			range: request.headers,

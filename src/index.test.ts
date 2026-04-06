@@ -636,6 +636,24 @@ describe('r2-webdav characterization tests', () => {
 			expect(response.status).not.toBe(403);
 		});
 
+		it('GET on .r2-explorer/sharable-links/x.json returns 403', async () => {
+			await env.bucket.put('.r2-explorer/sharable-links/x.json', JSON.stringify({ hash: 'secret' }));
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/.r2-explorer/sharable-links/x.json', { method: 'GET' }),
+			);
+			expect(response.status).toBe(403);
+			expect(await response.text()).toContain('Reserved prefix');
+		});
+
+		it('GET on .trash/ path returns 403', async () => {
+			await env.bucket.put('.trash/2026-01-01T00:00:00.000Z-abcd/file.txt', 'trashed');
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/.trash/2026-01-01T00:00:00.000Z-abcd/file.txt', { method: 'GET' }),
+			);
+			expect(response.status).toBe(403);
+			expect(await response.text()).toContain('Reserved prefix');
+		});
+
 		it('PROPPATCH on .r2-explorer/x returns 403', async () => {
 			const response = await SELF.fetch(authedRequest('http://localhost/.r2-explorer/x', { method: 'PROPPATCH', body: '<propertyupdate xmlns="DAV:"></propertyupdate>' }));
 			expect(response.status).toBe(403);
