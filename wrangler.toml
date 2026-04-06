@@ -4,11 +4,11 @@ name = "r2-webdav"
 
 compatibility_flags = ["nodejs_compat"]
 
-routes = [{ pattern = "dav.example.com", custom_domain = true }]
+routes = [{ pattern = "dav.filepilot.cloud", custom_domain = true }]
 
 [[r2_buckets]]
 binding = "bucket"
-bucket_name = "my-dropbox"
+bucket_name = "filepilot"
 
 [observability]
 enabled = true
