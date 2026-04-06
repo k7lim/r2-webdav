@@ -572,6 +572,69 @@ describe('r2-webdav characterization tests', () => {
 			);
 			expect(response.status).not.toBe(403);
 		});
+
+		it('COPY with Destination in .r2-explorer/ returns 403', async () => {
+			// Create source file
+			await env.bucket.put('/', new Uint8Array(), { customMetadata: { resourcetype: '<collection />' } });
+			await env.bucket.put('userfile.txt', 'content');
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/userfile.txt', {
+					method: 'COPY',
+					headers: { Destination: 'http://localhost/.r2-explorer/sharable-links/poison.json' },
+				}),
+			);
+			expect(response.status).toBe(403);
+			expect(await response.text()).toContain('Reserved prefix');
+		});
+
+		it('MOVE with Destination in .r2-explorer/ returns 403', async () => {
+			await env.bucket.put('/', new Uint8Array(), { customMetadata: { resourcetype: '<collection />' } });
+			await env.bucket.put('userfile.txt', 'content');
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/userfile.txt', {
+					method: 'MOVE',
+					headers: { Destination: 'http://localhost/.r2-explorer/sharable-links/poison.json' },
+				}),
+			);
+			expect(response.status).toBe(403);
+			expect(await response.text()).toContain('Reserved prefix');
+		});
+
+		it('COPY with Destination in .trash/ returns 403', async () => {
+			await env.bucket.put('/', new Uint8Array(), { customMetadata: { resourcetype: '<collection />' } });
+			await env.bucket.put('userfile.txt', 'content');
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/userfile.txt', {
+					method: 'COPY',
+					headers: { Destination: 'http://localhost/.trash/evil.txt' },
+				}),
+			);
+			expect(response.status).toBe(403);
+		});
+
+		it('COPY to legitimate destination still succeeds', async () => {
+			await env.bucket.put('/', new Uint8Array(), { customMetadata: { resourcetype: '<collection />' } });
+			await env.bucket.put('source.txt', 'hello');
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/source.txt', {
+					method: 'COPY',
+					headers: { Destination: 'http://localhost/dest.txt' },
+				}),
+			);
+			expect(response.status).not.toBe(403);
+		});
+
+		it('MOVE to legitimate destination still succeeds', async () => {
+			await env.bucket.put('/', new Uint8Array(), { customMetadata: { resourcetype: '<collection />' } });
+			await env.bucket.put('moveme.txt', 'hello');
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/moveme.txt', {
+					method: 'MOVE',
+					headers: { Destination: 'http://localhost/moved.txt' },
+				}),
+			);
+			expect(response.status).not.toBe(403);
+		});
 	});
 
 	// ─── .trash/ listing exclusion ────────────────────────────────────

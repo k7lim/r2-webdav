@@ -1298,6 +1298,12 @@ async function handle_copy(request: Request, bucket: R2Bucket): Promise<Response
 	if (isSameOrDescendantPath(resource_path, destination)) {
 		return new Response('Bad Request', { status: 400 });
 	}
+	if (RESERVED_PREFIXES.some((prefix) => destination.startsWith(prefix))) {
+		return new Response(
+			'Reserved prefix: cannot copy to .trash/, .versions/, .operations/, .r2-explorer/',
+			{ status: 403 },
+		);
+	}
 	let lockResponse = await assertLockPermission(request, bucket, destination);
 	if (lockResponse !== null) {
 		return lockResponse;
@@ -1405,6 +1411,12 @@ async function handle_move(request: Request, bucket: R2Bucket): Promise<Response
 	}
 	if (isSameOrDescendantPath(resource_path, destination)) {
 		return new Response('Bad Request', { status: 400 });
+	}
+	if (RESERVED_PREFIXES.some((prefix) => destination.startsWith(prefix))) {
+		return new Response(
+			'Reserved prefix: cannot move to .trash/, .versions/, .operations/, .r2-explorer/',
+			{ status: 403 },
+		);
 	}
 	let sourceLockResponse = await assertLockPermission(request, bucket, resource_path);
 	if (sourceLockResponse !== null) {
