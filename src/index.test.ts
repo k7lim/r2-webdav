@@ -698,6 +698,42 @@ describe('r2-webdav characterization tests', () => {
 			expect(await response.text()).toContain('Reserved prefix');
 		});
 
+		// ─── COPY/MOVE source reserved-prefix checks (fp-nwg) ──────────
+
+		for (const prefix of ['.trash/', '.versions/', '.operations/', '.r2-explorer/']) {
+			it(`COPY from ${prefix} source to non-reserved destination returns 403`, async () => {
+				const sourceKey = `${prefix}secret.txt`;
+				await env.bucket.put(sourceKey, 'secret-content');
+				const response = await SELF.fetch(
+					authedRequest(`http://localhost/${sourceKey}`, {
+						method: 'COPY',
+						headers: { Destination: 'http://localhost/exfiltrated.txt' },
+					}),
+				);
+				expect(response.status).toBe(403);
+				expect(await response.text()).toContain('Reserved prefix');
+				// Post-condition: destination must not exist
+				const dest = await env.bucket.head('exfiltrated.txt');
+				expect(dest).toBeNull();
+			});
+
+			it(`MOVE from ${prefix} source to non-reserved destination returns 403`, async () => {
+				const sourceKey = `${prefix}secret.txt`;
+				await env.bucket.put(sourceKey, 'secret-content');
+				const response = await SELF.fetch(
+					authedRequest(`http://localhost/${sourceKey}`, {
+						method: 'MOVE',
+						headers: { Destination: 'http://localhost/exfiltrated.txt' },
+					}),
+				);
+				expect(response.status).toBe(403);
+				expect(await response.text()).toContain('Reserved prefix');
+				// Post-condition: destination must not exist
+				const dest = await env.bucket.head('exfiltrated.txt');
+				expect(dest).toBeNull();
+			});
+		}
+
 		it('DELETE normal file is not affected by reserved-prefix guard', async () => {
 			await env.bucket.put('/', new Uint8Array(), { customMetadata: { resourcetype: '<collection />' } });
 			await env.bucket.put('normal/', new Uint8Array(), { customMetadata: { resourcetype: '<collection />' } });

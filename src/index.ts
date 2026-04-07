@@ -777,7 +777,7 @@ async function handle_get(request: Request, bucket: R2Bucket): Promise<Response>
 			if (object.key === resource_path || object.key === resource_path + '/') {
 				continue;
 			}
-			if (RESERVED_PREFIXES.some((p) => object.key.startsWith(p))) continue;
+			if (isReservedPath(object.key)) continue;
 			let href = getResourceHref(object.key, isCollectionObject(object));
 			page += `<a href="${escapeXml(href)}">${escapeXml(
 				object.httpMetadata?.contentDisposition ?? object.key.slice(prefix.length),
@@ -791,11 +791,8 @@ async function handle_get(request: Request, bucket: R2Bucket): Promise<Response>
 			headers: { 'Content-Type': 'text/html; charset=utf-8' },
 		});
 	} else {
-		if (RESERVED_PREFIXES.some((prefix) => resource_path.startsWith(prefix))) {
-			return new Response(
-				'Reserved prefix: keys starting with .trash/, .versions/, .operations/, .r2-explorer/ cannot be read directly.',
-				{ status: 403 },
-			);
+		if (isReservedPath(resource_path)) {
+			return reservedPrefixResponse('read');
 		}
 		let object = await bucket.get(resource_path, {
 			onlyIf: request.headers,
@@ -872,6 +869,17 @@ function calcContentRange(object: R2ObjectBody) {
 
 const RESERVED_PREFIXES = ['.trash/', '.versions/', '.operations/', '.r2-explorer/'];
 
+function isReservedPath(p: string): boolean {
+	return RESERVED_PREFIXES.some((prefix) => p.startsWith(prefix));
+}
+
+function reservedPrefixResponse(verb: string): Response {
+	return new Response(
+		`Reserved prefix: cannot ${verb} objects under ${RESERVED_PREFIXES.join(', ')}`,
+		{ status: 403 },
+	);
+}
+
 // Maximum allowed XML body size (64KB) to mitigate XXE/XML bomb attacks (VULN-34)
 const MAX_XML_BODY_SIZE = 64 * 1024;
 
@@ -901,11 +909,8 @@ async function handle_put(request: Request, bucket: R2Bucket): Promise<Response>
 	}
 
 	let resource_path = make_resource_path(request);
-	if (RESERVED_PREFIXES.some((prefix) => resource_path.startsWith(prefix))) {
-		return new Response(
-			'Reserved prefix: keys starting with .trash/, .versions/, .operations/, .r2-explorer/ cannot be created directly.',
-			{ status: 403 },
-		);
+	if (isReservedPath(resource_path)) {
+		return reservedPrefixResponse('create');
 	}
 	let lockResponse = await assertLockPermission(request, bucket, resource_path);
 	if (lockResponse !== null) {
@@ -940,11 +945,8 @@ async function handle_delete(request: Request, bucket: R2Bucket): Promise<Respon
 		return lockResponse;
 	}
 
-	if (RESERVED_PREFIXES.some((prefix) => resource_path.startsWith(prefix))) {
-		return new Response(
-			'Reserved prefix: keys starting with .trash/, .versions/, .operations/, .r2-explorer/ cannot be deleted directly.',
-			{ status: 403 },
-		);
+	if (isReservedPath(resource_path)) {
+		return reservedPrefixResponse('delete');
 	}
 
 	if (resource_path === '') {
@@ -1055,11 +1057,8 @@ async function handle_mkcol(request: Request, bucket: R2Bucket): Promise<Respons
 	}
 
 	let resource_path = make_resource_path(request);
-	if (RESERVED_PREFIXES.some((prefix) => resource_path.startsWith(prefix))) {
-		return new Response(
-			'Reserved prefix: keys starting with .trash/, .versions/, .operations/, .r2-explorer/ cannot be created directly.',
-			{ status: 403 },
-		);
+	if (isReservedPath(resource_path)) {
+		return reservedPrefixResponse('create');
 	}
 	let lockResponse = await assertLockPermission(request, bucket, resource_path);
 	if (lockResponse !== null) {
@@ -1171,7 +1170,7 @@ async function handle_propfind(request: Request, bucket: R2Bucket): Promise<Resp
 					let prefix = resource_path === '' ? resource_path : resource_path + '/';
 					for await (let object of listAll(bucket, prefix)) {
 						if (object.key === resource_path || object.key === resource_path + '/') continue;
-						if (RESERVED_PREFIXES.some((p) => object.key.startsWith(p))) continue;
+						if (isReservedPath(object.key)) continue;
 						page += generate_propfind_response(object, propfindRequest);
 					}
 				}
@@ -1196,11 +1195,8 @@ async function handle_propfind(request: Request, bucket: R2Bucket): Promise<Resp
 
 async function handle_proppatch(request: Request, bucket: R2Bucket): Promise<Response> {
 	const resource_path = make_resource_path(request);
-	if (RESERVED_PREFIXES.some((prefix) => resource_path.startsWith(prefix))) {
-		return new Response(
-			'Reserved prefix: keys starting with .trash/, .versions/, .operations/, .r2-explorer/ cannot be created directly.',
-			{ status: 403 },
-		);
+	if (isReservedPath(resource_path)) {
+		return reservedPrefixResponse('create');
 	}
 	let lockResponse = await assertLockPermission(request, bucket, resource_path);
 	if (lockResponse !== null) {
@@ -1317,11 +1313,11 @@ async function handle_copy(request: Request, bucket: R2Bucket): Promise<Response
 	if (isSameOrDescendantPath(resource_path, destination)) {
 		return new Response('Bad Request', { status: 400 });
 	}
-	if (RESERVED_PREFIXES.some((prefix) => destination.startsWith(prefix))) {
-		return new Response(
-			'Reserved prefix: cannot copy to .trash/, .versions/, .operations/, .r2-explorer/',
-			{ status: 403 },
-		);
+	if (isReservedPath(resource_path)) {
+		return reservedPrefixResponse('copy from');
+	}
+	if (isReservedPath(destination)) {
+		return reservedPrefixResponse('copy to');
 	}
 	let lockResponse = await assertLockPermission(request, bucket, destination);
 	if (lockResponse !== null) {
@@ -1431,11 +1427,11 @@ async function handle_move(request: Request, bucket: R2Bucket): Promise<Response
 	if (isSameOrDescendantPath(resource_path, destination)) {
 		return new Response('Bad Request', { status: 400 });
 	}
-	if (RESERVED_PREFIXES.some((prefix) => destination.startsWith(prefix))) {
-		return new Response(
-			'Reserved prefix: cannot move to .trash/, .versions/, .operations/, .r2-explorer/',
-			{ status: 403 },
-		);
+	if (isReservedPath(resource_path)) {
+		return reservedPrefixResponse('move from');
+	}
+	if (isReservedPath(destination)) {
+		return reservedPrefixResponse('move to');
 	}
 	let sourceLockResponse = await assertLockPermission(request, bucket, resource_path);
 	if (sourceLockResponse !== null) {
@@ -1553,11 +1549,8 @@ async function handle_move(request: Request, bucket: R2Bucket): Promise<Response
 
 async function handle_lock(request: Request, bucket: R2Bucket): Promise<Response> {
 	let resource_path = make_resource_path(request);
-	if (RESERVED_PREFIXES.some((prefix) => resource_path.startsWith(prefix))) {
-		return new Response(
-			'Reserved prefix: keys starting with .trash/, .versions/, .operations/, .r2-explorer/ cannot be created directly.',
-			{ status: 403 },
-		);
+	if (isReservedPath(resource_path)) {
+		return reservedPrefixResponse('lock');
 	}
 	let depthHeader = request.headers.get('Depth');
 	if (depthHeader !== null && !VALID_LOCK_DEPTHS.includes(depthHeader as (typeof VALID_LOCK_DEPTHS)[number])) {
@@ -1680,11 +1673,8 @@ async function handle_lock(request: Request, bucket: R2Bucket): Promise<Response
 
 async function handle_unlock(request: Request, bucket: R2Bucket): Promise<Response> {
 	let resource_path = make_resource_path(request);
-	if (RESERVED_PREFIXES.some((prefix) => resource_path.startsWith(prefix))) {
-		return new Response(
-			'Reserved prefix: keys starting with .trash/, .versions/, .operations/, .r2-explorer/ cannot be created directly.',
-			{ status: 403 },
-		);
+	if (isReservedPath(resource_path)) {
+		return reservedPrefixResponse('unlock');
 	}
 	let resource = await resolveResource(bucket, resource_path);
 	if (resource === null) {
