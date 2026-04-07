@@ -940,6 +940,13 @@ async function handle_delete(request: Request, bucket: R2Bucket): Promise<Respon
 		return lockResponse;
 	}
 
+	if (RESERVED_PREFIXES.some((prefix) => resource_path.startsWith(prefix))) {
+		return new Response(
+			'Reserved prefix: keys starting with .trash/, .versions/, .operations/, .r2-explorer/ cannot be deleted directly.',
+			{ status: 403 },
+		);
+	}
+
 	if (resource_path === '') {
 		if (request.headers.get('X-Confirm-Delete-All') !== 'true') {
 			return new Response('Deleting all bucket contents requires the X-Confirm-Delete-All: true header.', {

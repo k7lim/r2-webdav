@@ -671,6 +671,46 @@ describe('r2-webdav characterization tests', () => {
 			expect(response.status).toBe(403);
 			expect(await response.text()).toContain('Reserved prefix');
 		});
+
+		it('DELETE .trash/ path returns 403', async () => {
+			await env.bucket.put('.trash/2026-01-01T00:00:00.000Z-abcd/foo.txt', 'trashed');
+			const response = await SELF.fetch(authedRequest('http://localhost/.trash/2026-01-01T00:00:00.000Z-abcd/foo.txt', { method: 'DELETE' }));
+			expect(response.status).toBe(403);
+			expect(await response.text()).toContain('Reserved prefix');
+		});
+
+		it('DELETE .r2-explorer/ path returns 403', async () => {
+			await env.bucket.put('.r2-explorer/sharable-links/x.json', JSON.stringify({ hash: 'secret' }));
+			const response = await SELF.fetch(authedRequest('http://localhost/.r2-explorer/sharable-links/x.json', { method: 'DELETE' }));
+			expect(response.status).toBe(403);
+			expect(await response.text()).toContain('Reserved prefix');
+		});
+
+		it('DELETE .versions/ path returns 403', async () => {
+			const response = await SELF.fetch(authedRequest('http://localhost/.versions/foo', { method: 'DELETE' }));
+			expect(response.status).toBe(403);
+			expect(await response.text()).toContain('Reserved prefix');
+		});
+
+		it('DELETE .operations/ path returns 403', async () => {
+			const response = await SELF.fetch(authedRequest('http://localhost/.operations/job-1', { method: 'DELETE' }));
+			expect(response.status).toBe(403);
+			expect(await response.text()).toContain('Reserved prefix');
+		});
+
+		it('DELETE normal file is not affected by reserved-prefix guard', async () => {
+			await env.bucket.put('/', new Uint8Array(), { customMetadata: { resourcetype: '<collection />' } });
+			await env.bucket.put('normal/', new Uint8Array(), { customMetadata: { resourcetype: '<collection />' } });
+			await env.bucket.put('normal/file.txt', 'content');
+			const response = await SELF.fetch(authedRequest('http://localhost/normal/file.txt', { method: 'DELETE' }));
+			expect(response.status).toBe(204);
+		});
+
+		it('DELETE / with X-Confirm-Delete-All still works (root wipe unaffected)', async () => {
+			await env.bucket.put('somefile.txt', 'data');
+			const response = await SELF.fetch(authedRequest('http://localhost/', { method: 'DELETE', headers: { 'X-Confirm-Delete-All': 'true' } }));
+			expect(response.status).toBe(204);
+		});
 	});
 
 	// ─── .trash/ listing exclusion ────────────────────────────────────
