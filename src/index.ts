@@ -1779,6 +1779,23 @@ function is_authorized(authorization_header: string, username: string, password:
 	return timingSafeEqual(header, expected);
 }
 
+// fp-2ru: reject cross-origin unsafe methods (CSRF defense, P7/P11/P17).
+// WebDAV clients (rclone, finder, curl) do not send Origin, so a missing
+// Origin passes through unchanged — Basic Auth is the gate for those. The
+// check only fires for browser-origin calls, which is the CSRF threat model.
+// SAFE_METHODS includes PROPFIND because it is read-only in WebDAV.
+const CSRF_SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS', 'PROPFIND']);
+function originCheck(request: Request, allowedOrigins: string[]): Response | null {
+	if (CSRF_SAFE_METHODS.has(request.method)) return null;
+	const origin = request.headers.get('Origin');
+	if (!origin) return null; // non-browser client (curl, rclone, finder)
+	if (allowedOrigins.includes(origin)) return null;
+	return new Response('CSRF validation failed: origin not allowlisted', {
+		status: 403,
+		headers: { 'Content-Type': 'text/plain' },
+	});
+}
+
 export default {
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 		const { bucket } = env;
@@ -1806,13 +1823,21 @@ export default {
 			});
 		}
 
+		// fp-2ru: parse the CORS allowlist once and reuse it for both the
+		// pre-dispatch CSRF gate and the post-dispatch CORS response headers.
+		const allowedOrigins = env.ALLOWED_ORIGINS
+			? env.ALLOWED_ORIGINS.split(',').map((o) => o.trim())
+			: [];
+
+		const csrfRejection = originCheck(request, allowedOrigins);
+		if (csrfRejection !== null) {
+			return csrfRejection;
+		}
+
 		let response: Response = await dispatch_handler(request, bucket);
 
 		// Set CORS headers — only allow configured origins instead of reflecting arbitrary Origin
 		const requestOrigin = request.headers.get('Origin');
-		const allowedOrigins = env.ALLOWED_ORIGINS
-			? env.ALLOWED_ORIGINS.split(',').map((o) => o.trim())
-			: [];
 		const corsOrigin =
 			requestOrigin && allowedOrigins.includes(requestOrigin) ? requestOrigin : 'null';
 		response.headers.set('Access-Control-Allow-Origin', corsOrigin);

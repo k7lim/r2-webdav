@@ -1530,4 +1530,98 @@ describe('r2-webdav characterization tests', () => {
 			expect(trashObj!.customMetadata?.trash_original_key).toBe('original.txt');
 		});
 	});
+
+	// ─── fp-2ru: Origin/CSRF gate ─────────────────────────────────────
+	// originCheck rejects state-changing methods from non-allowlisted browser
+	// origins. Non-browser clients (no Origin header) and safe methods are
+	// passed through. ALLOWED_ORIGINS is set to https://files.filepilot.cloud
+	// in vitest.config.ts.
+
+	describe('CSRF origin check (fp-2ru)', () => {
+		const ALLOWED = 'https://files.filepilot.cloud';
+		const EVIL = 'https://evil.com';
+
+		it('DELETE without Origin passes (non-browser client)', async () => {
+			await env.bucket.put('foo.txt', 'hello');
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/foo.txt', { method: 'DELETE' }),
+			);
+			expect(response.status).toBe(204);
+		});
+
+		it('DELETE with allowlisted Origin passes', async () => {
+			await env.bucket.put('foo.txt', 'hello');
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/foo.txt', {
+					method: 'DELETE',
+					headers: { Origin: ALLOWED },
+				}),
+			);
+			expect(response.status).toBe(204);
+		});
+
+		it('DELETE with foreign Origin returns 403 with CSRF body', async () => {
+			await env.bucket.put('foo.txt', 'hello');
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/foo.txt', {
+					method: 'DELETE',
+					headers: { Origin: EVIL },
+				}),
+			);
+			expect(response.status).toBe(403);
+			expect(await response.text()).toMatch(/CSRF validation/);
+			// Original object must still exist — request was rejected before dispatch
+			expect(await env.bucket.head('foo.txt')).not.toBeNull();
+		});
+
+		it('PUT with foreign Origin returns 403', async () => {
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/foo.txt', {
+					method: 'PUT',
+					headers: { Origin: EVIL },
+					body: 'attacker payload',
+				}),
+			);
+			expect(response.status).toBe(403);
+			expect(await env.bucket.head('foo.txt')).toBeNull();
+		});
+
+		it('MOVE with foreign Origin returns 403', async () => {
+			await env.bucket.put('a.txt', 'hello');
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/a.txt', {
+					method: 'MOVE',
+					headers: {
+						Origin: EVIL,
+						Destination: 'http://localhost/b.txt',
+					},
+				}),
+			);
+			expect(response.status).toBe(403);
+			// Source unchanged, destination not created
+			expect(await env.bucket.head('a.txt')).not.toBeNull();
+			expect(await env.bucket.head('b.txt')).toBeNull();
+		});
+
+		it('PROPFIND with foreign Origin still succeeds (safe method)', async () => {
+			await env.bucket.put('file.txt', 'x');
+			const response = await SELF.fetch(
+				authedRequest('http://localhost/', {
+					method: 'PROPFIND',
+					headers: { Origin: EVIL, Depth: '1' },
+				}),
+			);
+			expect(response.status).toBe(207);
+		});
+
+		it('OPTIONS with foreign Origin still succeeds (preflight not blocked)', async () => {
+			const response = await SELF.fetch(
+				new Request('http://localhost/', {
+					method: 'OPTIONS',
+					headers: { Origin: EVIL },
+				}),
+			);
+			expect(response.status).toBe(204);
+		});
+	});
 });
