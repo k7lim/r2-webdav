@@ -880,6 +880,48 @@ function reservedPrefixResponse(verb: string): Response {
 	);
 }
 
+function prepareDestination(
+	request: Request,
+	resource_path: string,
+	verb: string,
+): { destination: string; destinationHeader: string; dontOverwrite: boolean } | Response {
+	let dontOverwrite = request.headers.get('Overwrite') === 'F';
+	let destinationHeader = request.headers.get('Destination');
+	if (destinationHeader === null) {
+		return new Response('Bad Request', { status: 400 });
+	}
+	let destination = parseDestinationPath(destinationHeader, request.url);
+	if (destination === null) {
+		return new Response('Bad Request', { status: 400 });
+	}
+	if (isSameOrDescendantPath(resource_path, destination)) {
+		return new Response('Bad Request', { status: 400 });
+	}
+	if (isReservedPath(resource_path)) {
+		return reservedPrefixResponse(`${verb} from`);
+	}
+	if (isReservedPath(destination)) {
+		return reservedPrefixResponse(`${verb} to`);
+	}
+	return { destination, destinationHeader, dontOverwrite };
+}
+
+async function assertParentAndOverwrite(
+	bucket: R2Bucket,
+	destination: string,
+	dontOverwrite: boolean,
+): Promise<{ destinationExists: R2Object | null } | Response> {
+	let destination_parent = getParentPath(destination);
+	if (!(await hasCollectionResource(bucket, destination_parent))) {
+		return new Response('Conflict', { status: 409 });
+	}
+	let destination_exists = await resolveResource(bucket, destination);
+	if (dontOverwrite && destination_exists) {
+		return new Response('Precondition Failed', { status: 412 });
+	}
+	return { destinationExists: destination_exists };
+}
+
 // Maximum allowed XML body size (64KB) to mitigate XXE/XML bomb attacks (VULN-34)
 const MAX_XML_BODY_SIZE = 64 * 1024;
 
@@ -956,19 +998,13 @@ async function handle_delete(request: Request, bucket: R2Bucket): Promise<Respon
 			});
 		}
 
-		let r2_objects,
-			cursor: string | undefined = undefined;
-		do {
-			r2_objects = await bucket.list({ cursor: cursor });
-			let keys = r2_objects.objects.map((object) => object.key);
-			if (keys.length > 0) {
-				await bucket.delete(keys);
-			}
-
-			if (r2_objects.truncated) {
-				cursor = r2_objects.cursor;
-			}
-		} while (r2_objects.truncated);
+		let keys: string[] = [];
+		for await (let object of listAll(bucket, '', true)) {
+			keys.push(object.key);
+		}
+		if (keys.length > 0) {
+			await bucket.delete(keys);
+		}
 
 		return new Response(null, { status: 204 });
 	}
@@ -1003,18 +1039,10 @@ async function handle_delete(request: Request, bucket: R2Bucket): Promise<Respon
 	// Soft-delete all child objects to .trash/
 	const timestamp = new Date().toISOString();
 	const randomSuffix = Math.random().toString(36).substring(2, 6);
-	let r2_objects,
-		cursor: string | undefined = undefined;
-	do {
-		r2_objects = await bucket.list({
-			prefix: resource_path + '/',
-			cursor: cursor,
-			// @ts-ignore
-			include: ['httpMetadata', 'customMetadata'],
-		});
-		for (const obj of r2_objects.objects) {
-			// Skip directory markers — they get hard-deleted, not trashed
-			if (isCollectionObject(obj)) continue;
+	let keysToDelete: string[] = [];
+	for await (let obj of listAll(bucket, resource_path + '/', true)) {
+		// Soft-delete files to trash; directory markers get hard-deleted only
+		if (!isCollectionObject(obj)) {
 			const fullObject = await bucket.get(obj.key);
 			if (fullObject) {
 				const trashKey = `.trash/${timestamp}-${randomSuffix}/${obj.key}`;
@@ -1030,16 +1058,11 @@ async function handle_delete(request: Request, bucket: R2Bucket): Promise<Respon
 				});
 			}
 		}
-		// Delete all keys in this batch (including directory markers)
-		let keys = r2_objects.objects.map((object) => object.key);
-		if (keys.length > 0) {
-			await bucket.delete(keys);
-		}
-
-		if (r2_objects.truncated) {
-			cursor = r2_objects.cursor;
-		}
-	} while (r2_objects.truncated);
+		keysToDelete.push(obj.key);
+	}
+	if (keysToDelete.length > 0) {
+		await bucket.delete(keysToDelete);
+	}
 
 	// Delete the canonical trailing-slash marker
 	await bucket.delete(resource_path + '/');
@@ -1301,40 +1324,18 @@ async function handle_proppatch(request: Request, bucket: R2Bucket): Promise<Res
 
 async function handle_copy(request: Request, bucket: R2Bucket): Promise<Response> {
 	let resource_path = make_resource_path(request);
-	let dont_overwrite = request.headers.get('Overwrite') === 'F';
-	let destination_header = request.headers.get('Destination');
-	if (destination_header === null) {
-		return new Response('Bad Request', { status: 400 });
-	}
-	let destination = parseDestinationPath(destination_header, request.url);
-	if (destination === null) {
-		return new Response('Bad Request', { status: 400 });
-	}
-	if (isSameOrDescendantPath(resource_path, destination)) {
-		return new Response('Bad Request', { status: 400 });
-	}
-	if (isReservedPath(resource_path)) {
-		return reservedPrefixResponse('copy from');
-	}
-	if (isReservedPath(destination)) {
-		return reservedPrefixResponse('copy to');
-	}
+	let prep = prepareDestination(request, resource_path, 'copy');
+	if (prep instanceof Response) return prep;
+	let { destination, dontOverwrite } = prep;
+
 	let lockResponse = await assertLockPermission(request, bucket, destination);
 	if (lockResponse !== null) {
 		return lockResponse;
 	}
 
-	// Check if the parent directory exists
-	let destination_parent = getParentPath(destination);
-	if (!(await hasCollectionResource(bucket, destination_parent))) {
-		return new Response('Conflict', { status: 409 });
-	}
-
-	// Check if the destination already exists
-	let destination_exists = await resolveResource(bucket, destination);
-	if (dont_overwrite && destination_exists) {
-		return new Response('Precondition Failed', { status: 412 });
-	}
+	let parentCheck = await assertParentAndOverwrite(bucket, destination, dontOverwrite);
+	if (parentCheck instanceof Response) return parentCheck;
+	let { destinationExists: destination_exists } = parentCheck;
 
 	let resource = await resolveResource(bucket, resource_path);
 	if (resource === null) {
@@ -1415,24 +1416,10 @@ async function handle_copy(request: Request, bucket: R2Bucket): Promise<Response
 
 async function handle_move(request: Request, bucket: R2Bucket): Promise<Response> {
 	let resource_path = make_resource_path(request);
-	let overwrite = (request.headers.get('Overwrite') ?? 'T') !== 'F';
-	let destination_header = request.headers.get('Destination');
-	if (destination_header === null) {
-		return new Response('Bad Request', { status: 400 });
-	}
-	let destination = parseDestinationPath(destination_header, request.url);
-	if (destination === null) {
-		return new Response('Bad Request', { status: 400 });
-	}
-	if (isSameOrDescendantPath(resource_path, destination)) {
-		return new Response('Bad Request', { status: 400 });
-	}
-	if (isReservedPath(resource_path)) {
-		return reservedPrefixResponse('move from');
-	}
-	if (isReservedPath(destination)) {
-		return reservedPrefixResponse('move to');
-	}
+	let prep = prepareDestination(request, resource_path, 'move');
+	if (prep instanceof Response) return prep;
+	let { destination, destinationHeader, dontOverwrite } = prep;
+
 	let sourceLockResponse = await assertLockPermission(request, bucket, resource_path);
 	if (sourceLockResponse !== null) {
 		return sourceLockResponse;
@@ -1442,17 +1429,9 @@ async function handle_move(request: Request, bucket: R2Bucket): Promise<Response
 		return destinationLockResponse;
 	}
 
-	// Check if the parent directory exists
-	let destination_parent = getParentPath(destination);
-	if (!(await hasCollectionResource(bucket, destination_parent))) {
-		return new Response('Conflict', { status: 409 });
-	}
-
-	// Check if the destination already exists
-	let destination_exists = await resolveResource(bucket, destination);
-	if (!overwrite && destination_exists) {
-		return new Response('Precondition Failed', { status: 412 });
-	}
+	let parentCheck = await assertParentAndOverwrite(bucket, destination, dontOverwrite);
+	if (parentCheck instanceof Response) return parentCheck;
+	let { destinationExists: destination_exists } = parentCheck;
 
 	let resource = await resolveResource(bucket, resource_path);
 	if (resource === null) {
@@ -1472,7 +1451,7 @@ async function handle_move(request: Request, bucket: R2Bucket): Promise<Response
 			}
 		}
 		let deleteResponse = await handle_delete(
-			new Request(new URL(destination_header), {
+			new Request(new URL(destinationHeader), {
 				method: 'DELETE',
 				headers: deleteHeaders,
 			}),
