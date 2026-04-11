@@ -35,6 +35,18 @@ async function* listAll(bucket: R2Bucket, prefix: string, isRecursive: boolean =
 			yield object;
 		}
 
+		if (r2_objects.delimitedPrefixes) {
+			for (let delimitedPrefix of r2_objects.delimitedPrefixes) {
+				yield {
+					key: delimitedPrefix,
+					size: 0,
+					uploaded: new Date(),
+					httpMetadata: {},
+					customMetadata: {},
+				} as R2Object;
+			}
+		}
+
 		if (r2_objects.truncated) {
 			cursor = r2_objects.cursor;
 		}

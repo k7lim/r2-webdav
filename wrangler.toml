@@ -12,3 +12,12 @@ bucket_name = "filepilot"
 
 [observability]
 enabled = true
+
+[env.billie]
+name = "r2-webdav-billie"
+compatibility_flags = ["nodejs_compat"]
+routes = [{ pattern = "billie-dav.filepilot.cloud", custom_domain = true }]
+
+[[env.billie.r2_buckets]]
+binding = "bucket"
+bucket_name = "filepilot-billie"
