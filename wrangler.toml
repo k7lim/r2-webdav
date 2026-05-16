@@ -21,3 +21,12 @@ routes = [{ pattern = "billie-dav.filepilot.cloud", custom_domain = true }]
 [[env.billie.r2_buckets]]
 binding = "bucket"
 bucket_name = "filepilot-billie"
+
+[env.turtlekyng]
+name = "r2-webdav-turtlekyng"
+compatibility_flags = ["nodejs_compat"]
+routes = [{ pattern = "turtlekyng-dav.filepilot.cloud", custom_domain = true }]
+
+[[env.turtlekyng.r2_buckets]]
+binding = "bucket"
+bucket_name = "filepilot-turtlekyng"
